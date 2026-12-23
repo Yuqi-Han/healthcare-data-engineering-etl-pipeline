@@ -1,0 +1,5 @@
+step,action,batches,events,lines,paid_cents
+1,Before B04,3,12623,12000,521290200
+2,"Rollback at event 1,750",3,12623,12000,521290200
+3,Retry B04,4,16938,16000,694401300
+4,Replay B04,4,16938,16000,694401300

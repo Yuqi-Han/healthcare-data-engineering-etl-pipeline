@@ -1,0 +1,84 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Healthcare ETL · Yuqi Han</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#152e48;font:15px/1.55 system-ui,sans-serif}
+header{background:#102942;color:white;padding:19px 0}main,.bar{width:min(1190px,93%);margin:auto}
+.bar,.row,nav{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header a{color:white}header b{letter-spacing:2px;font-size:13px}header b:before{content:"";display:inline-block;width:17px;height:15px;background:linear-gradient(90deg,#55e0c3 23%,transparent 23% 38%,#55e0c3 38% 61%,transparent 61% 76%,#55e0c3 76%);margin-right:12px;vertical-align:-2px}
+h1{font-size:clamp(26px,4vw,38px);letter-spacing:-1.4px;margin:22px 0 0}p{color:#51657a;margin:5px 0 17px}
+nav{justify-content:flex-start;border-bottom:1px solid #cedae4;gap:0;margin-bottom:20px}
+button,select,a{font:inherit;cursor:pointer;color:#00695f;font-weight:600}
+button{background:none;border:0;border-bottom:3px solid transparent;color:#506276;padding:12px 16px}
+button[aria-pressed=true],button:hover{border-color:#008576;color:#00695f;background:#e0f3ef}
+select{background:white;border:1px solid #b4c9d7;border-radius:7px;padding:9px}
+.grid,.split{display:grid;gap:16px;grid-template-columns:repeat(4,1fr);margin:16px 0}.split{grid-template-columns:1.5fr 1fr}
+article{min-width:0;background:white;padding:21px;border:1px solid #dbe4eb;border-radius:12px;box-shadow:0 3px 6px #19345104;margin-bottom:15px}
+.grid article,.split article{margin:0}small,footer{color:#55697d;font-size:13px}strong{display:block;font-size:clamp(22px,2.2vw,31px);letter-spacing:-1px}
+h2{font-size:19px;margin:0 0 6px}h3{margin:12px 0 2px;font-size:16px}
+.good,.flag{color:#00675c;background:#dcf5ed;padding:6px 12px;font-weight:650;border-radius:7px;font-size:13px}.flag{color:#924913;background:#fff0dc}
+.bars{display:grid;grid-template-columns:auto 1fr auto;gap:11px;align-items:center;font-size:14px}.track{background:#edf2f8;border-radius:4px}.fill{background:#127f79;height:17px;border-radius:4px}.money{background:#446daf}.warn{background:#cd7235}
+.scroll{overflow:auto}table{width:100%;font-size:14px;border-collapse:collapse;white-space:nowrap}th,td{text-align:right;padding:10px;border-bottom:1px solid #e6edf4;font-variant-numeric:tabular-nums}th{background:#f1f5fa;text-transform:capitalize}td:first-child,th:first-child{text-align:left}
+aside{background:#e7eef9;padding:14px 18px;border-left:4px solid #446daf;border-radius:5px;margin:15px 0}footer{padding:18px 0 40px}
+@media(max-width:850px){.grid{grid-template-columns:1fr 1fr}.split{grid-template-columns:1fr}button{padding:9px}article{padding:14px}.grid{gap:7px}.grid article{padding:10px}.bars{font-size:13px;gap:7px}header{font-size:13px}strong{font-size:20px}}
+@media(max-width:370px){.grid{grid-template-columns:1fr}}
+</style>
+<header><div class="bar"><b>YUQI HAN &nbsp; / &nbsp; HEALTH DATA</b><a href="https://github.com/Yuqi-Han/healthcare-data-engineering-etl-pipeline">View source ↗</a></div></header>
+<main><div class="row"><div><h1>Healthcare ETL monitor</h1><p>Claims, enrollment and providers · January–June 2026 · Synthetic data only</p></div><span class="good">Read-only snapshot</span></div>
+<nav aria-label="Report views"></nav><section id="view" aria-live="polite"></section>
+<footer>Yuqi Han · Independent portfolio study · USD · CSV amounts are integer cents. Downloads include all rows in each report.</footer></main>
+<script>
+const data=__DATA__, {bridge:b,mart,trace,holds,recovery}=data, view=document.querySelector('#view');
+const fmt=n=>n.toLocaleString('en-US'), usd=n=>(n/100).toLocaleString('en-US',{style:'currency',currency:'USD'}), batch=n=>'B0'+n;
+const sum=(rows,k)=>rows.reduce((a,r)=>a+r[k],0);
+const cards=rows=>'<div class="grid">'+rows.map(([k,v,d])=>`<article><small>${k}</small><strong>${v}</strong><small>${d}</small></article>`).join('')+'</div>';
+function bars(rows,kind='',format=fmt){
+ const max=Math.max(...rows.map(r=>r[1]),1);
+ return '<div class="bars">'+rows.map(([k,v])=>`<span>${k}</span><div class="track"><div class="fill ${kind}" style="width:${100*v/max}%"></div></div><b>${format(v)}</b>`).join('')+'</div>'
+}
+const link=k=>`<a download href="${k}.csv">↓ ${k}.csv</a>`;
+function table(title,rows,file,cols=Object.keys(rows[0])){
+ return `<article><div class="row"><h2>${title}</h2>${link(file)}</div><div class="scroll"><table><thead><tr>${cols.map(k=>'<th>'+k.replace('_cents',' USD').replaceAll('_',' ')+'</th>').join('')}</tr></thead><tbody>${rows.map(r=>'<tr>'+cols.map(k=>'<td>'+(k.endsWith('cents')?usd(r[k]):k==='run'?batch(r[k]):typeof r[k]==='number'?fmt(r[k]):r[k])+'</td>').join('')+'</tr>').join('')}</tbody></table></div></article>`
+}
+function select(label,values,selected){
+ return `<label>${label} &nbsp;<select>${values.map(v=>`<option ${v===selected?'selected':''}>${v}</option>`).join('')}</select></label>`
+}
+function overview(n='All batches'){
+ const rows=n==='All batches'?b:b.filter(r=>batch(r.run)===n), last=rows.at(-1), total=k=>sum(rows,k);
+ const groups=[...new Set(holds.map(r=>r.reason))].map(k=>[k,sum(holds.filter(r=>r.reason===k && rows.some(t=>t.run===r.run)),'events')]).sort((a,b)=>b[1]-a[1]);
+ view.innerHTML=`<div class="row">${select('Arrival', ['All batches',...b.map(r=>batch(r.run))],n)}<span class="good">${rows.filter(r=>r.variance_cents===0).length} / ${rows.length} batches balanced</span></div>`
+ +cards([['Source events',fmt(total('events')),'Includes redeliveries'],['Applied versions',fmt(total('inserted')+total('corrected')+total('reversed')),fmt(total('late'))+' from earlier months'],['On hold',fmt(total('held')),(100*total('held')/total('events')).toFixed(2)+'% of events'],['Paid lines at close',fmt(last.paid_lines),'Excludes reversals']])
+ +`<div class="split"><article><h2>Closing paid balance</h2><p>Accumulated payments after each committed load</p>${bars(rows.map(r=>[batch(r.run),r.closing_cents]),'money',usd)}</article>
+ <article><div class="row"><h2>Review queue</h2><span class="flag">Held events</span></div><p>First failed check per event</p>${bars(groups,'warn')}</article></div>
+ <aside>${rows.some(r=>r.run===4)?'<b>Investigate B04.</b> Unknown providers rose from 8 to 40. Check the provider directory before resubmitting those 40 events.':'<b>Next step.</b> Review '+groups[0][0].toLowerCase()+' events with the source owner before resubmission.'}</aside>`
+ +table('Event disposition',rows,'bridge',['run','events','inserted','corrected','reversed','duplicates','stale','held']);
+ view.querySelector('select').onchange=e=>overview(e.target.value)
+}
+function balance(){
+ view.innerHTML='<article><h2>Can we release the paid balance?</h2><p>Opening balance + accepted changes = closing balance. A correction adds only the difference. Reversals subtract prior payments. Held and ignored rows contribute zero.</p>'+bars(b.map(r=>[batch(r.run),r.net_cents]),'',usd)+'</article>'+table('Payment bridge',b,'bridge',['run','opening_cents','net_cents','closing_cents','variance_cents'])+'<aside>Gross file totals include repeated versions and rejected amounts. Use them only to check delivery.</aside>'+table('Input controls',data.controls,'controls')
+}
+function quality(){
+ view.innerHTML='<article><h2>Where should review begin?</h2><p>Match missing keys to the coverage or directory snapshot. Return negative amounts and conflicting versions to the claims owner. Use the batch and sequence to locate a sample in the local journal.</p>'+bars(b.map(r=>[batch(r.run),r.held]),'warn')+'</article>'+table('Exceptions by arrival batch',holds,'holds')
+}
+function spend(n='All plans'){
+ const rows=mart.filter(r=>n==='All plans'||r.plan===n);
+ const group=k=>[...new Set(rows.map(r=>r[k]))].map(v=>[v,sum(rows.filter(r=>r[k]===v),'paid_cents')]);
+ view.innerHTML=select('Service-date plan',['All plans','PPO','HMO','EPO'],n)+cards([['Paid lines',fmt(sum(rows,'paid_lines')),'Latest nonzero version'],['Paid USD',usd(sum(rows,'paid_cents')),'As of B06'],['Months','6','By service date'],['Specialties','5','Provider directory']])+'<div class="split"><article><h2>Service month</h2>'+bars(group('service_month'),'money',usd)+'</article><article><h2>Specialty</h2>'+bars(group('specialty'),'',usd)+'</article></div>'+table('Warehouse rollup',rows,'mart');
+ view.querySelector('select').onchange=e=>spend(e.target.value)
+}
+function history(n='L04000'){
+ view.innerHTML='<article><div class="row"><h2>Follow one synthetic claim line</h2>'+select('Example',[...new Set(trace.map(r=>r.line))],n)+'</div><p>Compare L04000 (reversal), L03999 (correction) and L00001 (duplicate and conflicting amount). The sequence is the file row after the header.</p></article>'+table('Version history',trace.filter(r=>r.line===n),'trace')+'<aside>Only accepted versions move money. An older event arriving after a reversal cannot restore the payment.</aside>'
+ view.querySelector('select').onchange=e=>history(e.target.value)
+}
+function drill(){
+ view.innerHTML='<article><h2>What happens if the fourth load stops?</h2><p>An exception interrupted B04 after 1,750 writes. Compare steps 1 and 2 to verify rollback, then steps 3 and 4 to verify replay. Lines include zero-balance reversal records.</p></article>'+table('Observed database state',recovery,'recovery')+'<aside>Retry the same file after rollback. Once committed, the same file is skipped. A changed file with the same batch ID stops the load.</aside>'
+}
+function lineage(){
+ view.innerHTML='<article><h2>From source to report</h2>'+[['Coverage CSV → coverage','The member and effective start identify a plan period. The service date must fall within that period, excluding the end date.'],['Provider JSON → provider','A directory key resolves the specialty. Missing providers enter review.'],['Claims PSV → journal','Check file count and gross cents. Preserve one disposition per batch and row.'],['Journal → fact','Keep the highest accepted version per line, including zero-value reversals.'],['Fact → spending','Sum positive balances by service month, plan and specialty. Exclude member keys from reports.']].map(([a,d])=>'<h3>'+a+'</h3><p>'+d+'</p>').join('')+'</article><article><h2>Download evidence</h2><div class="row">'+Object.keys(data).map(link).join('')+'</div></article>'
+}
+const pages={'Overview':overview,'Reconciliation':balance,'Exceptions':quality,'Warehouse':spend,'Line history':history,'Recovery':drill,'Lineage':lineage};
+for(const [name,render] of Object.entries(pages)){
+ let btn=document.createElement('button');btn.textContent=name;document.querySelector('nav').append(btn);
+ btn.onclick=()=>{document.querySelectorAll('nav button').forEach(t=>t.setAttribute('aria-pressed',t===btn));render()}
+}
+document.querySelector('button').click()
+</script></html>
