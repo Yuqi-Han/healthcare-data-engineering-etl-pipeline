@@ -15,6 +15,15 @@ def sql(name):
 
 def connect(path, folder):
     db = sqlite3.connect(path)
+    try:
+        initialize(db, folder)
+    except BaseException:
+        db.close()
+        raise
+    return db
+
+
+def initialize(db, folder):
     db.executescript(sql('schema'))
     with (folder/'coverage.csv').open(encoding='utf8') as stream:
         rows = list(csv.reader(stream))
@@ -36,7 +45,6 @@ def connect(path, folder):
             if db.execute('''select 1 from coverage a join coverage b using(member)
                              where a.start<b.start and a.stop>b.start''').fetchone():
                 raise ValueError('Overlapping coverage')
-    return db
 
 
 def classify(db, row):
