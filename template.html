@@ -8,7 +8,7 @@ header a{color:white}header b{letter-spacing:2px;font-size:13px}header b:before{
 h1{font-size:clamp(26px,4vw,38px);letter-spacing:-1.4px;margin:22px 0 0}p{color:#51657a;margin:5px 0 17px}
 nav{justify-content:flex-start;border-bottom:1px solid #cedae4;gap:0;margin-bottom:20px}
 button,select,a{font:inherit;cursor:pointer;color:#00695f;font-weight:600}
-button{background:none;border:0;border-bottom:3px solid transparent;color:#506276;padding:12px 16px}
+button{font-size:14px;background:none;border:0;border-bottom:3px solid transparent;color:#506276;padding:12px 10px}
 button[aria-pressed=true],button:hover{border-color:#008576;color:#00695f;background:#e0f3ef}
 select{background:white;border:1px solid #b4c9d7;border-radius:7px;padding:9px}
 .grid,.split{display:grid;gap:16px;grid-template-columns:repeat(4,1fr);margin:16px 0}.split{grid-template-columns:1.5fr 1fr}
@@ -21,64 +21,118 @@ h2{font-size:19px;margin:0 0 6px}h3{margin:12px 0 2px;font-size:16px}
 aside{background:#e7eef9;padding:14px 18px;border-left:4px solid #446daf;border-radius:5px;margin:15px 0}footer{padding:18px 0 40px}
 @media(max-width:850px){.grid{grid-template-columns:1fr 1fr}.split{grid-template-columns:1fr}button{padding:9px}article{padding:14px}.grid{gap:7px}.grid article{padding:10px}.bars{font-size:13px;gap:7px}header{font-size:13px}strong{font-size:20px}}
 @media(max-width:370px){.grid{grid-template-columns:1fr}}
-</style>
+input{padding:9px;border:1px solid #b4c9d7;border-radius:7px;color:#174560}#tools{margin-bottom:15px}label{max-width:100%}select{max-width:100%}nav{gap:2px}</style>
 <header><div class="bar"><b>YUQI HAN &nbsp; / &nbsp; HEALTH DATA</b><a href="https://github.com/Yuqi-Han/healthcare-data-engineering-etl-pipeline">View source ↗</a></div></header>
-<main><div class="row"><div><h1>Healthcare ETL monitor</h1><p>Claims, enrollment and providers · January–June 2026 · Synthetic data only</p></div><span class="good">Read-only snapshot</span></div>
-<nav aria-label="Report views"></nav><section id="view" aria-live="polite"></section>
-<footer>Yuqi Han · Independent portfolio study · USD · CSV amounts are integer cents. Downloads include all rows in each report.</footer></main>
+<main><div class="row"><div><h1>Healthcare ETL monitor · V2</h1><p>Claims, enrollment and providers · Jan 1 – Apr 1, 2026 · Synthetic data only</p></div><span class="good">Read-only snapshot</span></div>
+<nav aria-label="Report views"></nav><div id="tools" class="row"></div><section id="view" aria-live="polite"></section>
+<footer>Yuqi Han · Independent portfolio study · USD · CSV amounts are integer cents. Filtered exports include matching rows. Evidence files contain the full snapshot.</footer></main>
 <script>
 const data=__DATA__, {bridge:b,mart,trace,holds,recovery}=data, view=document.querySelector('#view');
-const fmt=n=>n.toLocaleString('en-US'), usd=n=>(n/100).toLocaleString('en-US',{style:'currency',currency:'USD'}), batch=n=>'B0'+n;
+const fmt=n=>n.toLocaleString('en-US'), usd=n=>(n/100).toLocaleString('en-US',{style:'currency',currency:'USD'}), batch=n=>'B'+String(n).padStart(3,'0');
 const sum=(rows,k)=>rows.reduce((a,r)=>a+r[k],0);
 const cards=rows=>'<div class="grid">'+rows.map(([k,v,d])=>`<article><small>${k}</small><strong>${v}</strong><small>${d}</small></article>`).join('')+'</div>';
 function bars(rows,kind='',format=fmt){
  const max=Math.max(...rows.map(r=>r[1]),1);
  return '<div class="bars">'+rows.map(([k,v])=>`<span>${k}</span><div class="track"><div class="fill ${kind}" style="width:${100*v/max}%"></div></div><b>${format(v)}</b>`).join('')+'</div>'
 }
-const link=k=>`<a download href="${k}.csv">↓ ${k}.csv</a>`;
-function table(title,rows,file,cols=Object.keys(rows[0])){
- return `<article><div class="row"><h2>${title}</h2>${link(file)}</div><div class="scroll"><table><thead><tr>${cols.map(k=>'<th>'+k.replace('_cents',' USD').replaceAll('_',' ')+'</th>').join('')}</tr></thead><tbody>${rows.map(r=>'<tr>'+cols.map(k=>'<td>'+(k.endsWith('cents')?usd(r[k]):k==='run'?batch(r[k]):typeof r[k]==='number'?fmt(r[k]):r[k])+'</td>').join('')+'</tr>').join('')}</tbody></table></div></article>`
+const exports={};const link=k=>{
+ const rows=exports[k],csv=[Object.keys(rows[0]),...rows.map(Object.values)].map(r=>r.map(v=>'"'+String(v).replaceAll('"','""')+'"').join(',')).join('\r\n');
+ return '<a download="selection-'+k+'.csv" href="data:text/csv;charset=utf-8,'+encodeURIComponent(csv)+'">↓ Export selection</a>'
+};
+function table(title,rows,file,cols=Object.keys(rows[0]||{})){
+ if(!rows.length)return '<article>No matching records. Change the filter.</article>';exports[file]=rows; return `<article><div class="row"><h2>${title}</h2>${link(file)}</div><div class="scroll"><table><thead><tr>${cols.map(k=>'<th>'+k.replace('_cents',' USD').replaceAll('_',' ')+'</th>').join('')}</tr></thead><tbody>${rows.map(r=>'<tr>'+cols.map(k=>'<td>'+(k.endsWith('cents')?usd(r[k]):k==='run'?batch(r[k]):typeof r[k]==='number'?fmt(r[k]):r[k])+'</td>').join('')+'</tr>').join('')}</tbody></table></div></article>`
 }
 function select(label,values,selected){
  return `<label>${label} &nbsp;<select>${values.map(v=>`<option ${v===selected?'selected':''}>${v}</option>`).join('')}</select></label>`
 }
-function overview(n='All batches'){
- const rows=n==='All batches'?b:b.filter(r=>batch(r.run)===n), last=rows.at(-1), total=k=>sum(rows,k);
- const groups=[...new Set(holds.map(r=>r.reason))].map(k=>[k,sum(holds.filter(r=>r.reason===k && rows.some(t=>t.run===r.run)),'events')]).sort((a,b)=>b[1]-a[1]);
- view.innerHTML=`<div class="row">${select('Arrival', ['All batches',...b.map(r=>batch(r.run))],n)}<span class="good">${rows.filter(r=>r.variance_cents===0).length} / ${rows.length} batches balanced</span></div>`
- +cards([['Source events',fmt(total('events')),'Includes redeliveries'],['Applied versions',fmt(total('inserted')+total('corrected')+total('reversed')),fmt(total('late'))+' from earlier months'],['On hold',fmt(total('held')),(100*total('held')/total('events')).toFixed(2)+'% of events'],['Paid lines at close',fmt(last.paid_lines),'Excludes reversals']])
- +`<div class="split"><article><h2>Closing paid balance</h2><p>Accumulated payments after each committed load</p>${bars(rows.map(r=>[batch(r.run),r.closing_cents]),'money',usd)}</article>
- <article><div class="row"><h2>Review queue</h2><span class="flag">Held events</span></div><p>First failed check per event</p>${bars(groups,'warn')}</article></div>
- <aside>${rows.some(r=>r.run===4)?'<b>Investigate B04.</b> Unknown providers rose from 8 to 40. Check the provider directory before resubmitting those 40 events.':'<b>Next step.</b> Review '+groups[0][0].toLowerCase()+' events with the source owner before resubmission.'}</aside>`
- +table('Event disposition',rows,'bridge',['run','events','inserted','corrected','reversed','duplicates','stale','held']);
- view.querySelector('select').onchange=e=>overview(e.target.value)
+const opts=(field,rows)=>['All',...new Set(rows.map(r=>r[field]))];
+const pick=(label,key,values,value)=>select(label,values,value).replace('<select>',`<select id="${key}">`);
+let current='Overview',from=1,to=91;
+const span=r=>r.run>=from&&r.run<=to;
+const day=n=>new Date(Date.UTC(2026,0,n)).toISOString().slice(0,10);
+const tools=document.querySelector('#tools');
+const heading=(name,caption)=>`<article><h2>${name}</h2><p>${caption}</p></article>`;
+const on=(id,fn)=>document.getElementById(id).onchange=e=>fn(e.target.value);
+function overview(){
+ const rows=b.filter(span),last=rows.at(-1),total=k=>sum(rows,k),ops=data.operations.filter(span);
+ const spike=ops.reduce((a,r)=>r.directory_gaps>a.directory_gaps?r:a);
+ const prior=data.operations[spike.run-2];
+ const reasons=[...new Set(holds.filter(span).map(r=>r.reason))].map(k=>[k,sum(holds.filter(r=>span(r)&&r.reason===k),'events')]).sort((a,b)=>b[1]-a[1]);
+ const sampled=rows.filter((r,i)=>i===rows.length-1||i%Math.ceil(rows.length/6)===0);
+ view.innerHTML=cards([['Delivered events',fmt(total('events')),rows.length+' batches in range'],['Held at intake',fmt(total('held')),(100*total('held')/total('events')).toFixed(2)+'% of deliveries'],['Paid lines at close',fmt(last.paid_lines),batch(last.run)+' · '+day(last.run)],['Balance variance',usd(total('variance_cents')),rows.filter(r=>!r.variance_cents).length+' batches balanced']])
+ +`<div class="split"><article><h2>Paid balance at close</h2><p>Selected checkpoints · cumulative USD</p>${bars(sampled.map(r=>[batch(r.run),r.closing_cents]),'money',usd)}</article>
+ <article><div class="row"><h2>Intake exceptions</h2><span class="flag">Before repair</span></div><p>First failed check per event</p>${reasons.length?bars(reasons,'warn'):'No new holds'}</article></div>
+ <aside><b>${spike.directory_gaps?batch(spike.run)+' · '+spike.directory_gaps+' directory gaps'+(prior?' vs '+prior.directory_gaps+' in the preceding file':''):'No directory gaps in range'}.</b> At final close, ${sum(data.reprocessing,'events')} P99 events were revalidated and ${fmt(sum(data.incidents.filter(r=>r.status!='Closed'),'events'))} other events remain on hold. <button onclick="openPage('Incidents')">Review incidents →</button></aside>`
+ +table('Event disposition',rows,'bridge',['run','events','inserted','corrected','reversed','duplicates','stale','held'])
+}
+function operations(alert='All'){
+ const rows=data.operations.filter(span);
+ view.innerHTML=pick('Alert','alertKind',opts('alert',rows),alert)
+ +cards([['Files',rows.length,'Includes repair if selected'],['Late files',rows.filter(r=>r.alert=='Late file').length,'Simulated arrival'],['Max delay',Math.max(...rows.map(r=>r.delay_min))+' min','From planned delivery'],['Spikes',rows.filter(r=>r.alert=='Directory spike').length,'Directory exceptions']])
+ +table('Arrival controls · prior mean uses up to seven files',rows.filter(r=>alert=='All'||r.alert===alert),'operations');
+ on('alertKind',operations)
 }
 function balance(){
- view.innerHTML='<article><h2>Can we release the paid balance?</h2><p>Opening balance + accepted changes = closing balance. A correction adds only the difference. Reversals subtract prior payments. Held and ignored rows contribute zero.</p>'+bars(b.map(r=>[batch(r.run),r.net_cents]),'',usd)+'</article>'+table('Payment bridge',b,'bridge',['run','opening_cents','net_cents','closing_cents','variance_cents'])+'<aside>Gross file totals include repeated versions and rejected amounts. Use them only to check delivery.</aside>'+table('Input controls',data.controls,'controls')
+ view.innerHTML=heading('Why does the delivery total differ from payments?','Opening balance plus net changes equals closing balance. Corrections add only the difference. Reversals remove prior payments. Gross delivery totals include rejected values and repetitions.')
+ +table('Payment bridge',b.filter(span),'bridge',['run','opening_cents','net_cents','closing_cents','variance_cents'])
+ +table('File manifests',data.controls.filter(span),'controls')
 }
-function quality(){
- view.innerHTML='<article><h2>Where should review begin?</h2><p>Match missing keys to the coverage or directory snapshot. Return negative amounts and conflicting versions to the claims owner. Use the batch and sequence to locate a sample in the local journal.</p>'+bars(b.map(r=>[batch(r.run),r.held]),'warn')+'</article>'+table('Exceptions by arrival batch',holds,'holds')
+function quality(reason='All'){
+ const rows=holds.filter(span);
+ view.innerHTML=pick('First failed check','reason',opts('reason',rows),reason)+'<p>Historical holds remain visible after correction. Use the batch and sequence to locate evidence in the local journal.</p>'+table('Quarantine history',rows.filter(r=>reason=='All'||r.reason==reason),'holds');
+ on('reason',quality)
 }
-function spend(n='All plans'){
- const rows=mart.filter(r=>n==='All plans'||r.plan===n);
+function privacy(){
+ view.innerHTML=heading('What leaves the pipeline?','Names, phone numbers and emails are dropped at intake. Member keys become local synthetic surrogates. Birth years and postal codes are generalized. Only approved fields reach this site.')
+ +table('Validation evidence',data.privacy,'privacy')+heading('Release policy','Unexpected columns, known test identifiers or a broken member join stop publication. These fixture checks cannot certify de-identification of real records.')
+}
+function incidents(){
+ let rows=data.incidents;
+ view.innerHTML='<div class="row">'+['owner','severity','status'].map(k=>pick(k[0].toUpperCase()+k.slice(1),k,opts(k,rows),'All')).join('')+'</div><p>As of B091 · P99 is grouped under its repair run. Other issues are assigned by intake date. Hours are simulated elapsed time.</p><div id="list"></div>'
+ +table('P99 · approval and closure',data.remediation,'remediation')+table('Revalidated by original batch',data.reprocessing,'reprocessing')+table('Service levels by owner',data.sla,'sla');
+ function update(){
+  let matching=rows.filter(r=>['owner','severity','status'].every(k=>['All',r[k]].includes(document.getElementById(k).value)));
+  delete exports.incidents;
+  document.querySelector('#list').innerHTML=table(fmt(matching.length)+' tickets · '+sum(matching,'events')+' events',matching,'incidents')
+ }
+ for(let k of ['owner','severity','status'])on(k,update);update()
+}
+function spend(plan='All'){
+ const rows=mart.filter(r=>plan==='All'||r.plan===plan);
  const group=k=>[...new Set(rows.map(r=>r[k]))].map(v=>[v,sum(rows.filter(r=>r[k]===v),'paid_cents')]);
- view.innerHTML=select('Service-date plan',['All plans','PPO','HMO','EPO'],n)+cards([['Paid lines',fmt(sum(rows,'paid_lines')),'Latest nonzero version'],['Paid USD',usd(sum(rows,'paid_cents')),'As of B06'],['Months','6','By service date'],['Specialties','5','Provider directory']])+'<div class="split"><article><h2>Service month</h2>'+bars(group('service_month'),'money',usd)+'</article><article><h2>Specialty</h2>'+bars(group('specialty'),'',usd)+'</article></div>'+table('Warehouse rollup',rows,'mart');
- view.querySelector('select').onchange=e=>spend(e.target.value)
+ view.innerHTML=pick('Service-date plan','plan',opts('plan',mart),plan)+
+ '<p>Latest nonzero line versions as of B091 · '+fmt(sum(rows,'paid_lines'))+' lines · '+usd(sum(rows,'paid_cents'))+'</p><div class="split"><article><h2>Service month</h2>'+bars(group('service_month'),'money',usd)+'</article><article><h2>Specialty</h2>'+bars(group('specialty'),'',usd)+'</article></div>'+table('Reporting mart',rows,'mart');
+ on('plan',spend)
 }
-function history(n='L04000'){
- view.innerHTML='<article><div class="row"><h2>Follow one synthetic claim line</h2>'+select('Example',[...new Set(trace.map(r=>r.line))],n)+'</div><p>Compare L04000 (reversal), L03999 (correction) and L00001 (duplicate and conflicting amount). The sequence is the file row after the header.</p></article>'+table('Version history',trace.filter(r=>r.line===n),'trace')+'<aside>Only accepted versions move money. An older event arriving after a reversal cannot restore the payment.</aside>'
- view.querySelector('select').onchange=e=>history(e.target.value)
+function historyView(){
+ view.innerHTML='<article><h2>Trace six selected synthetic lines</h2><p>Find a correction, reversal or the P99 repair. Only accepted events move money.</p><label>Line search <input id="search" placeholder="X0040000"></label></article><div id="list"></div>';
+ let input=document.querySelector('#search');
+ input.oninput=()=>{delete exports.trace;document.querySelector('#list').innerHTML=table('Line history',trace.filter(r=>r.line.includes(input.value.toUpperCase())),'trace')};input.oninput()
 }
 function drill(){
- view.innerHTML='<article><h2>What happens if the fourth load stops?</h2><p>An exception interrupted B04 after 1,750 writes. Compare steps 1 and 2 to verify rollback, then steps 3 and 4 to verify replay. Lines include zero-balance reversal records.</p></article>'+table('Observed database state',recovery,'recovery')+'<aside>Retry the same file after rollback. Once committed, the same file is skipped. A changed file with the same batch ID stops the load.</aside>'
+ view.innerHTML=heading('Can B004 be safely retried?','An injected interruption occurs after 50 events. Compare steps 1 and 2 for rollback, then 3 and 4 for replay. Lines include reversals.')+table('Persisted checkpoints',recovery,'recovery')
 }
-function lineage(){
- view.innerHTML='<article><h2>From source to report</h2>'+[['Coverage CSV → coverage','The member and effective start identify a plan period. The service date must fall within that period, excluding the end date.'],['Provider JSON → provider','A directory key resolves the specialty. Missing providers enter review.'],['Claims PSV → journal','Check file count and gross cents. Preserve one disposition per batch and row.'],['Journal → fact','Keep the highest accepted version per line, including zero-value reversals.'],['Fact → spending','Sum positive balances by service month, plan and specialty. Exclude member keys from reports.']].map(([a,d])=>'<h3>'+a+'</h3><p>'+d+'</p>').join('')+'</article><article><h2>Download evidence</h2><div class="row">'+Object.keys(data).map(link).join('')+'</div></article>'
+function evidence(source='All'){
+ view.innerHTML='<article><h2>Download center</h2><p>All batches · synthetic records only</p><div class="row"><a href="audit.xlsx" download>↓ Excel audit workbook</a>'+Object.keys(data).map(k=>'<a download href="'+k+'.csv">'+k+'.csv</a>').join('')+'</div></article>'
+ +heading('Source → journal → fact → mart','Coverage and eligibility drive the service-date plan. Directory and SQL lookups supply specialty. Claims and XML changes are checked before posting. The simplified approval record authorizes the P99 repair.')
+ +pick('Source','source',opts('source',data.sources),source)+table('Contracts',data.sources.filter(r=>source=='All'||r.source==source),'sources');
+ on('source',evidence)
 }
-const pages={'Overview':overview,'Reconciliation':balance,'Exceptions':quality,'Warehouse':spend,'Line history':history,'Recovery':drill,'Lineage':lineage};
-for(const [name,render] of Object.entries(pages)){
- let btn=document.createElement('button');btn.textContent=name;document.querySelector('nav').append(btn);
- btn.onclick=()=>{document.querySelectorAll('nav button').forEach(t=>t.setAttribute('aria-pressed',t===btn));render()}
+const pages={'Overview':overview,'Operations':operations,'Reconciliation':balance,'Quality':quality,'Privacy':privacy,'Incidents':incidents,'Warehouse':spend,'Line history':historyView,'Recovery':drill,'Evidence':evidence};
+function openPage(name){
+ current=name;
+ document.querySelectorAll('nav button').forEach(t=>t.setAttribute('aria-pressed',t.textContent===name));
+ tools.innerHTML=(Object.keys(pages).indexOf(name)<4?
+ `<label>From <input type="date" id="from" min="${day(1)}" max="${day(to)}" value="${day(from)}"></label>
+ <label>Through <input type="date" id="to" min="${day(from)}" max="${day(91)}" value="${day(to)}"></label>`+
+ pick('Batch','batch',['Range',...b.map(r=>batch(r.run))],from==to?batch(from):'Range'):'<b>Full study · B001–B091</b>')+'<button id="reset">Reset filters</button>';
+ if(document.querySelector('#batch')){
+ on('batch',v=>{from=v==='Range'?1:+v.slice(1);to=v==='Range'?91:from;openPage(name)});
+ for(let id of ['from','to'])on(id,v=>{let n=(Date.parse(v)-Date.parse(day(1)))/86400000+1;if(n>=1&&n<=91){if(id==='from'&&n<=to)from=n;if(id==='to'&&n>=from)to=n}openPage(name)})
+ }
+ document.querySelector('#reset').onclick=()=>{from=1;to=91;openPage(name)};
+ pages[name]();
 }
-document.querySelector('button').click()
+for(const name in pages){let btn=document.createElement('button');btn.textContent=name;document.querySelector('nav').append(btn);btn.onclick=()=>openPage(name)}
+openPage('Overview')
 </script></html>

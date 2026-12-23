@@ -25,3 +25,20 @@ CREATE VIEW IF NOT EXISTS spending AS
  count(*) AS paid_lines,sum(f.cents) AS paid_cents
  FROM fact f JOIN coverage c USING(member,start) JOIN provider p ON p.id=f.provider
  WHERE f.cents>0 GROUP BY 1,2,3;
+
+CREATE TABLE IF NOT EXISTS dim_member(member TEXT PRIMARY KEY,age_band TEXT,region TEXT);
+CREATE TABLE IF NOT EXISTS dim_service(code TEXT PRIMARY KEY,label TEXT UNIQUE);
+CREATE TABLE IF NOT EXISTS dim_date(service TEXT PRIMARY KEY,month TEXT);
+CREATE TABLE IF NOT EXISTS dim_plan(plan TEXT PRIMARY KEY);
+CREATE VIEW IF NOT EXISTS dim_provider AS SELECT * FROM provider;
+CREATE VIEW IF NOT EXISTS dim_enrollment AS SELECT *,stop='9999-12-31' AS current_flag FROM coverage;
+CREATE VIEW IF NOT EXISTS fact_claim_line AS SELECT * FROM fact;
+CREATE VIEW IF NOT EXISTS fact_claim_adjustment AS SELECT * FROM journal WHERE outcome IN ('Correct','Reverse');
+CREATE TABLE IF NOT EXISTS attempt(id INTEGER PRIMARY KEY,run INTEGER,status TEXT,elapsed_ms INTEGER,detail TEXT);
+CREATE TABLE IF NOT EXISTS receipt(run INTEGER PRIMARY KEY,lag INTEGER);
+CREATE TABLE IF NOT EXISTS drill(step INTEGER PRIMARY KEY,action TEXT,batches INTEGER,events INTEGER,lines INTEGER,paid_cents INTEGER);
+CREATE TABLE IF NOT EXISTS registry(name TEXT PRIMARY KEY,digest TEXT);
+CREATE TABLE IF NOT EXISTS ticket(id TEXT,phase INTEGER,status TEXT,hours INTEGER,owner TEXT,evidence TEXT,PRIMARY KEY(id,phase));
+CREATE INDEX IF NOT EXISTS outcome_queue ON journal(outcome,reason,run);
+CREATE VIEW IF NOT EXISTS dead_letter AS SELECT j.* FROM journal j WHERE outcome='Hold'
+ AND NOT EXISTS(SELECT 1 FROM fact f WHERE f.line=j.line AND f.version>j.version);

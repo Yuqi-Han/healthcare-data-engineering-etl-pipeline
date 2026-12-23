@@ -1,0 +1,17 @@
+services:
+  pg:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: ${ETL_DEMO_PASSWORD:?set a disposable alphanumeric demo password}
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U postgres"]
+      interval: 3s
+      retries: 20
+  verify:
+    build: .
+    depends_on:
+      pg:
+        condition: service_healthy
+    environment:
+      ETL_DSN: postgresql://postgres:${ETL_DEMO_PASSWORD}@pg/postgres
+    command: ["sh","-ec","python pipeline.py && python verify.py && python advanced.py --postgres"]

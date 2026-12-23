@@ -1,0 +1,13 @@
+{
+ "version":2,
+ "arrival_minutes":60,"incident_hours":24,"spike_ratio":2,
+ "sources":{
+  "members.csv":["member","name","email","phone","birth","zip","plan"],
+  "providers.json":["id","specialty"],
+  "eligibility.fw":["member:6","start:10","plan:3"],
+  "claims.psv":["line","version","member","provider","service","cents"],
+  "adjustments.xml":["line","version","member","provider","service","cents"],
+  "reference.db":["code","label"],
+  "approval.edi":["APP","issue","provider","specialty","decision"]
+ }
+}

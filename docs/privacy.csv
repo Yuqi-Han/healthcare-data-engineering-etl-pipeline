@@ -1,0 +1,6 @@
+control,checked,result
+Member surrogates,20000,Pass
+Effective periods,60000,Pass
+Fact joins,107902,Pass
+Input manifests,91,Pass
+Closed incident rows,80,Pass

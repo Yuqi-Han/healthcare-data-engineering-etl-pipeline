@@ -1,0 +1,8 @@
+source,fields,version
+members.csv,7,2
+providers.json,2,2
+eligibility.fw,3,2
+claims.psv,6,2
+adjustments.xml,6,2
+reference.db,2,2
+approval.edi,5,2

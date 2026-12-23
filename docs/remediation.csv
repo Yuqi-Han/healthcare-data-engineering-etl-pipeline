@@ -1,0 +1,7 @@
+id,phase,status,hours,owner,evidence
+DQ-P99,1,Detected,0,Directory,P99 missing
+DQ-P99,2,Assigned,1,Directory,Directory team
+DQ-P99,3,Investigating,3,Directory,Reference omission
+DQ-P99,4,Remediated,8,Directory,Approved Lab mapping
+DQ-P99,5,Revalidated,9,Directory,All replacements matched
+DQ-P99,6,Closed,10,Directory,Balanced B091

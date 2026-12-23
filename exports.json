@@ -1,0 +1,107 @@
+{
+  "bridge": [
+    "run",
+    "events",
+    "gross_cents",
+    "inserted",
+    "corrected",
+    "reversed",
+    "duplicates",
+    "stale",
+    "held",
+    "late",
+    "opening_cents",
+    "net_cents",
+    "closing_cents",
+    "variance_cents",
+    "paid_lines"
+  ],
+  "operations": [
+    "run",
+    "delay_min",
+    "event_count",
+    "previous_count",
+    "prior_mean",
+    "directory_gaps",
+    "alert"
+  ],
+  "holds": [
+    "run",
+    "reason",
+    "events",
+    "submitted_cents",
+    "example_seq"
+  ],
+  "privacy": [
+    "control",
+    "checked",
+    "result"
+  ],
+  "incidents": [
+    "issue",
+    "run",
+    "reason",
+    "events",
+    "owner",
+    "severity",
+    "status",
+    "hours",
+    "sla"
+  ],
+  "remediation": [
+    "id",
+    "phase",
+    "status",
+    "hours",
+    "owner",
+    "evidence"
+  ],
+  "reprocessing": [
+    "run",
+    "events",
+    "submitted_cents",
+    "verified_cents"
+  ],
+  "mart": [
+    "service_month",
+    "plan",
+    "specialty",
+    "paid_lines",
+    "paid_cents"
+  ],
+  "trace": [
+    "run",
+    "seq",
+    "line",
+    "version",
+    "service",
+    "cents",
+    "outcome",
+    "change_cents"
+  ],
+  "recovery": [
+    "step",
+    "action",
+    "batches",
+    "events",
+    "lines",
+    "paid_cents"
+  ],
+  "controls": [
+    "run",
+    "event_count",
+    "source_cents",
+    "fingerprint"
+  ],
+  "sla": [
+    "owner",
+    "issues",
+    "overdue",
+    "closed"
+  ],
+  "sources": [
+    "source",
+    "fields",
+    "version"
+  ]
+}

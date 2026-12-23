@@ -1,54 +1,67 @@
-# Operations and data contracts
+# V2 operating guide
 
-## Daily review sequence for a monthly delivery
+## Understand the data
 
-1. Check the ordered batch ID, header, row count and signed gross cents against the supplied manifest. Stop on missing batches, unexpected columns, malformed amounts or changed bytes under a committed ID. A file digest identifies a replay. The generator supplies both files, so these controls demonstrate transfer checks only.
-2. Examine the journal. Each row receives the first applicable outcome. The sequence is one-based after the header. Use the run and sequence to find evidence locally. The public queue reports counts and one sample sequence per reason. Only five synthetic line histories appear in the public trace.
-3. Compare the opening balance plus accepted net change to the closing balance. Check the independent SQL reconstruction, referential integrity, service-date plan oracle and reporting totals. Withhold the snapshot on any discrepancy.
-4. Route held events to their owners. Record the batch, sequence, reason, owner, investigation and replacement reference in a separate ticket. Recheck the relevant key or amount. Use a new delivery for corrections. Never overwrite a committed file. This exercise stops at triage and does not connect to a ticketing service.
-5. After a transaction failure, verify that counts and payment totals match the previous commit. Retry the same file. A second replay must leave counts and totals unchanged. See the [observed drill](docs/recovery.csv). Run the full build for a fresh demonstration, or use resume against an intact completed build. A real process crash that interrupts the demonstration itself may require rebuilding the scripted drill.
+The study starts January 1, 2026. Run numbers 1–90 map to consecutive calendar days. B091 is an April 1 repair. Each batch has a file identity, row count and gross cents. Gross includes repeats, negatives and rejected events. To reconcile paid balances use opening cents plus accepted changes. A correction posts the difference, a reversal retains a zero balance, and an older version cannot restore it. Late counts applied changes with earlier service dates. Arrival delay is a separate simulated measure.
 
-| First failing check | Suggested owner | Evidence for release |
+| Input | Grain and rule | Owner |
 |---|---|---|
-| Unknown provider | Directory steward | Matching key in an approved directory snapshot |
-| Unknown member or coverage gap | Enrollment operations | Valid coverage on the service date |
-| Negative payment or orphan reversal | Claims operations | Valid replacement amount or linked original |
-| Same version, different payload | Source engineering | Confirmed new version and audit reference |
-| Invalid key or date | Feed owner | Corrected contract and successful validation |
+| members.csv | One row per synthetic member. Drop name, phone and email. Retain local decade and two-digit region. | Enrollment |
+| eligibility.fw | Six-character key, ten-character effective date, three-character plan. Split the prior interval at the effective date. | Enrollment |
+| providers.json | One three-digit directory key with P prefix per initial provider. | Directory |
+| reference.db | SQL service code and label vocabulary. | Directory |
+| N.psv | Claim versions. Validate schema and totals jointly with XML. | Claims |
+| N.xml | Positive corrections and zero reversals. | Claims |
+| approval.edi | One simplified APP record granting a specific P99 replacement scope. No X12 implementation. | Directory |
 
-## Grain and field lineage
+Raw data stays under work/input. The journal stores normalized rows and dispositions. The batch row acts as the persistent checkpoint. The attempt table holds local IDs, status, error class and measured elapsed milliseconds. Local timings are excluded from reproducible public snapshots. Receipt tracks simulated arrival delay. The first failing row rule determines the outcome. Malformed envelopes stop the entire delivery.
 
-| Source | Destination | Rule |
+## Release and exception controls
+
+| Check | Failure action | Evidence |
 |---|---|---|
-| coverage.csv · member, start, stop, plan | coverage | Two nonoverlapping type 2 periods per fictional member. Start inclusive, stop exclusive. A changed snapshot requires rebuilding. |
-| providers.json · id, specialty | provider | One specialty per synthetic directory key |
-| N.psv · line, version, member, provider, service, cents | journal | One source event per run and sequence, including holds |
-| N.json · count, cents | batch | Totals before any deduplication, including invalid amounts |
-| journal · accepted rows | fact | Highest accepted version per line. Zero keeps a reversal marker. The first valid version wins a tie. |
-| fact · member, start, provider, service, cents | spending | Join coverage by historical key and provider by ID. Sum positive cents by service month, plan and specialty. |
-| journal + batch | bridge.csv | Count each outcome once. Late is a subset of applied events with service month before the batch month. |
-| drill | recovery.csv | Four sampled states, including all fact lines and the paid balance |
+| Missing sequence, header change or failed manifest | Stop, restore the expected input and resume | attempt, controls.csv |
+| Same committed ID with changed bytes | Stop. Investigate at source. Never replace a committed file in place. | batch fingerprint |
+| Missing member, provider or plan | Hold until key and service date are verified | holds.csv |
+| Invalid date, negative amount, bad version, orphan reversal or conflicting payload | Request a valid replacement from Claims | incidents.csv |
+| More than 60 minutes late, volume beyond ±20% or directory count above twice prior mean | Review the first matching alert. Arrival delay takes precedence. | operations.csv |
+| Within 24 hours | Track assigned tickets by owner. Beyond 24 hours flag overdue. | sla.csv |
+| Unsafe field, known canary, unexpected file or broken join | Block release | test_release.py, verify.py |
+| Incorrect winning version or money mismatch | Roll back the affected transaction when detected in load. Withhold the snapshot on final verification failure. | check.sql, bridge.csv |
 
-## Inspect the local database
+B004 accounts for 40 directory holds. P99 is missing in the generated snapshot. A separate simulated approval adds the Lab mapping in B091. Replacements retain the line key and increment version. Original events remain immutable. The six phase timestamps are scenario hours after case opening, independent of batch latency. Other tickets are grouped by intake day and reason, aged at the repair date and intentionally unresolved. Never infer actual operational SLA performance. The workflow is local and has no ServiceNow connection.
 
-Open work/demo.db in a SQLite client. The example below shows how a stale record is prevented from restoring payment.
+## Inspect locally
+
+Open work/demo.db with a SQLite client. Example review queries follow.
 
 ```sql
-SELECT run, seq, line, version, cents, outcome, change_cents
-FROM journal WHERE line='L04000' ORDER BY run, seq;
+SELECT run, seq, version, outcome, cents, change_cents
+FROM journal WHERE line='X0040000' ORDER BY run,seq;
 
-SELECT reason, count(*) AS held
-FROM journal WHERE run=4 AND outcome='Hold'
-GROUP BY reason ORDER BY held DESC;
+SELECT reason, count(*) AS outstanding FROM dead_letter GROUP BY reason;
 
-SELECT service_month, plan, sum(paid_cents)/100.0 AS paid_usd
-FROM spending GROUP BY service_month, plan ORDER BY 1,2;
+SELECT run, id, status, elapsed_ms, detail FROM attempt WHERE run=4 ORDER BY id;
+
+SELECT b.run, round(1000.0*b.event_count/nullif(a.elapsed_ms,0),1) AS events_per_second
+FROM batch b JOIN attempt a USING(run) WHERE a.status='Committed';
+
+EXPLAIN QUERY PLAN SELECT * FROM journal WHERE line='X0040000';
 ```
 
-For BI exploration import [mart.csv](docs/mart.csv) as a separate aggregate table. Divide SUM(paid_cents) by 100. Filter on plan or specialty. Compare the grand total to the final closing balance. Never sum closing snapshots across runs or join aggregate files on month alone.
+The current line fact references the winning journal row. Coverage uses an inclusive start and exclusive end. The change function closes a prior interval, inserts its successor and updates affected fact keys. The simulation consumes the change feed before claim loads. Later changes to frozen reference files require rebuilding. Service-month totals are restated at the final checkpoint. For Power BI or Tableau, import mart.csv at month × plan × specialty grain, sum paid_cents and divide by 100. Never sum cumulative closing balances. Use bridge.csv separately at batch grain.
 
-## Publication and limitations
+## Restart and rollback
 
-Pages serves main /docs. Only the static HTML and six CSVs belong there. The report has no write endpoint, user uploads, analytics trackers or external script dependencies. The public repository also contains code and a preview image. Review changes before merging because branch publication is independent of CI. For rollback, revert the offending commit and verify the last known snapshot and all six downloads.
+One local writer. After a stopped run use python pipeline.py --resume. The loader rechecks earlier identities and skips committed IDs. Locked transactions receive up to two retries. A missing expected file must be restored before resume. Arbitrary new deliveries outside this fixed calendar and retrospective edits of closed batches are unsupported. In benchmark and quick modes pass the same --work location when resuming. A full run replaces the demo database. Use only generated data.
 
-This fixture uses one writer, small in-memory files, fixed 2026 monthly IDs and frozen dimensions. It skips older versions even if their payload differs. The reference files are pre-versioned, with no automatic detection of historical corrections. Real use would require authenticated feeds, source-specific contracts, access controls, protected storage, retention policies, orchestration, independent finance controls and operational approvals. Do not point this demonstration at real data.
+GitHub Pages uses Actions. Both OS checks, browser acceptance, and the container replica job must pass before deployment. The public site contains no write endpoint. Smoke tests verify the ten views, a filtered export and all full downloads. After deployment online.py checks every artifact. On mismatch investigate caching, then revert the offending change and rerun the validated release. Limit Pages to docs. Never publish work or upload the whole Windows kit.
+
+## Optional technical checks
+
+- Run python -m pip install duckdb then python advanced.py to create work/mart.parquet and compare totals.
+- With Docker Compose and a disposable alphanumeric ETL_DEMO_PASSWORD environment variable, run docker compose up --build --exit-code-from verify, then docker compose down -v for this disposable project. The PostgreSQL replica is a session-scoped temporary table. No database port is published.
+- For browser tests install playwright and its Chromium browser, then run python smoke.py.
+- Run python pipeline.py --mode benchmark --work benchmark to test 1,008,000 base lines plus adjustments. Compare execution times on the same hardware. This is a single-machine demonstration.
+
+The surrogate function is predictable by design for reproducibility. It does not anonymize real records. The synthetic canary checks are limited to known patterns. The source generator supplies its own manifests, so independent finance approval would still be required for real reporting.
