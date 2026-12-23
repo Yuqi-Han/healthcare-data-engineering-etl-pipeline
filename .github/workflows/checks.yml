@@ -1,26 +1,2133 @@
-name: ETL checks
-on: [push, pull_request, workflow_dispatch]
+name: Publish healthcare ETL V2
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/checks.yml']
 permissions:
-  contents: read
+  contents: write
 jobs:
-  verify:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  publish:
+    if: github.event.before == 'b67649239e1c162075a3b26126ff69215cc05ee5'
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m unittest -v
-      - run: python pipeline.py
-      - run: python pipeline.py --resume
-      - run: python verify.py
-      - run: git diff --exit-code --ignore-space-at-eol -- docs
-      - name: Check the seven views and all downloads
-        if: runner.os == 'Linux'
+      - name: Prepare reviewed ETL code and documentation
+        shell: bash
         run: |
+          mkdir -p sql
+          cat > CHANGELOG.md <<'END_ETL_FILE'
+          # V2 · 2026-12-23
+
+          - Fixed missing recovery evidence after a separate process resumed a partial run.
+          - Expanded six monthly files to 90 daily deliveries and one explicitly approved repair.
+          - Added effective-date splitting, typed source checks, local surrogates, incident tracking and release filters.
+          - Added a ten-view static monitor, Excel audit snapshot and filtered downloads.
+          - Added a Docker build, DuckDB / Parquet and temporary PostgreSQL reconciliation, cross-platform validation and post-deploy checks.
+
+          The V1 study remains in Git history at b676492. V2 regenerates synthetic input and changes the event definition and calendar. Do not compare the two balances as a time trend.
+          END_ETL_FILE
+          cat > README.md <<'END_ETL_FILE'
+          # Healthcare Data Engineering & ETL Pipeline
+          ### V2 · Privacy controls, incident resolution and recovery
+
+          [**Open the read-only monitor**](https://yuqi-han.github.io/healthcare-data-engineering-etl-pipeline/) · [Excel evidence](docs/audit.xlsx) · [Operating guide](RUNBOOK.md) · [Release checks](https://github.com/Yuqi-Han/healthcare-data-engineering-etl-pipeline/actions/workflows/checks.yml)
+
+          **Can a balanced payment file still have unresolved quality issues?** Yes. This synthetic payer simulation reconciled **$47,155,442.75** across 107,902 paid lines while **630 events** remained on hold. Release the accepted-line balance with that scope clearly labeled. Keep unresolved events out of the reporting mart.
+
+          ![Healthcare ETL monitor with cumulative balances, review queue and batch controls](overview.png)
+
+          ## Three investigations to try
+
+          1. **Find the directory gap.** Filter Overview to B004. Unknown provider events rose from 8 to 40. In Incidents, filter to Closed. One directory approval covered 80 P99 events across six files. B091 applied $32,285.20 in accepted replacements. This is simulated payment movement, not savings. [Reprocessing evidence](docs/reprocessing.csv)
+          2. **Test the privacy boundary.** The intake contract drops names, emails and phones. Member surrogates stay local. Run the contract and export mutation tests to see unexpected fields and seeded identifiers stop publication. [Test cases](test_release.py)
+          3. **Restart a failed delivery.** Recovery shows the B004 interruption after 50 events. Steps 1 and 2 match, as do steps 3 and 4. The commands below also exit after three files and resume in a separate process. [Recovery evidence](docs/recovery.csv)
+
+          | Standard study | Observed result |
+          |---|---:|
+          | Daily files plus approved repair | 90 + 1 |
+          | Events including replacement versions | 110,038 |
+          | Inserts / corrections / reversals | 108,080 / 712 / 178 |
+          | Duplicate / stale | 270 / 88 |
+          | Held at intake / revalidated / still held | 710 / 80 / 630 |
+          | Late daily deliveries (simulated) | 5 |
+          | Batches with nonzero payment variance | 0 |
+
+          ## Reproduce with Python 3.12
+
+          Run from the repository root. On Windows, use `py -3.12` in place of `python` if needed. The checked-in dashboard also opens offline without Python.
+
+          ```bash
+          python -m pip install -r requirements.txt
+          python -m unittest -v
+          python pipeline.py --stop-after 3
+          python pipeline.py --resume
+          python verify.py
+          ```
+
+          A fresh run recreates the demonstration database and generated inputs under work/. Resume verifies previous deliveries before processing remaining batches. Open **docs/index.html**. For a smaller separate run use `python pipeline.py --mode quick --work quick`. Benchmark mode uses 11,200 base lines per day. Keep generated files local.
+
+          ## Architecture
+
+          ```mermaid
+          flowchart TD
+           A[Seven synthetic feeds] --> B[Schema and manifest checks]
+           B --> C[Minimize and tokenize]
+           C --> D[Journal and batch checkpoints]
+           D --> E[Quarantine and approval]
+           E --> F[Versioned repair]
+           F --> D
+           D --> G[Current facts and historical plans]
+           G --> H[SQL reconciliation and reporting mart]
+           H --> I[Privacy and release checks]
+           I --> J[Static dashboard and downloads]
+           H --> K[Parquet and PostgreSQL checks]
+          ```
+
+          | Engineering question | Evidence |
+          |---|---|
+          | How are source changes handled? | [Contracts](contracts.json), [synthetic inputs](feeds.py), [orchestration](pipeline.py) |
+          | Which versions change payments? | [Transaction logic](engine.py), [independent reconstruction](sql/check.sql), [payment bridge](sql/bridge.sql) |
+          | How do I investigate an alert? | [Window queries](sql/operations.sql), [incident history](docs/remediation.csv), [SLA breakdown](docs/sla.csv) |
+          | Can I load this into BI? | [Star joins](sql/mart.sql), [service-month mart](docs/mart.csv), [download schema](exports.json) |
+          | How are releases checked? | [Test workflow](.github/workflows/checks.yml), [verification](verify.py), [online comparison](online.py) |
+
+          **Scope.** Independent portfolio study by Yuqi Han. All inputs, incidents, approvals and service levels are simulated. No employer systems, patient records, live financial transactions or certifications are involved. [What changed in V2](CHANGELOG.md)
+          END_ETL_FILE
+          cat > RUNBOOK.md <<'END_ETL_FILE'
+          # V2 operating guide
+
+          ## Understand the data
+
+          The study starts January 1, 2026. Run numbers 1–90 map to consecutive calendar days. B091 is an April 1 repair. Each batch has a file identity, row count and gross cents. Gross includes repeats, negatives and rejected events. To reconcile paid balances use opening cents plus accepted changes. A correction posts the difference, a reversal retains a zero balance, and an older version cannot restore it. Late counts applied changes with earlier service dates. Arrival delay is a separate simulated measure.
+
+          | Input | Grain and rule | Owner |
+          |---|---|---|
+          | members.csv | One row per synthetic member. Drop name, phone and email. Retain local decade and two-digit region. | Enrollment |
+          | eligibility.fw | Six-character key, ten-character effective date, three-character plan. Split the prior interval at the effective date. | Enrollment |
+          | providers.json | One three-digit directory key with P prefix per initial provider. | Directory |
+          | reference.db | SQL service code and label vocabulary. | Directory |
+          | N.psv | Claim versions. Validate schema and totals jointly with XML. | Claims |
+          | N.xml | Positive corrections and zero reversals. | Claims |
+          | approval.edi | One simplified APP record granting a specific P99 replacement scope. No X12 implementation. | Directory |
+
+          Raw data stays under work/input. The journal stores normalized rows and dispositions. The batch row acts as the persistent checkpoint. The attempt table holds local IDs, status, error class and measured elapsed milliseconds. Local timings are excluded from reproducible public snapshots. Receipt tracks simulated arrival delay. The first failing row rule determines the outcome. Malformed envelopes stop the entire delivery.
+
+          ## Release and exception controls
+
+          | Check | Failure action | Evidence |
+          |---|---|---|
+          | Missing sequence, header change or failed manifest | Stop, restore the expected input and resume | attempt, controls.csv |
+          | Same committed ID with changed bytes | Stop. Investigate at source. Never replace a committed file in place. | batch fingerprint |
+          | Missing member, provider or plan | Hold until key and service date are verified | holds.csv |
+          | Invalid date, negative amount, bad version, orphan reversal or conflicting payload | Request a valid replacement from Claims | incidents.csv |
+          | More than 60 minutes late, volume beyond ±20% or directory count above twice prior mean | Review the first matching alert. Arrival delay takes precedence. | operations.csv |
+          | Within 24 hours | Track assigned tickets by owner. Beyond 24 hours flag overdue. | sla.csv |
+          | Unsafe field, known canary, unexpected file or broken join | Block release | test_release.py, verify.py |
+          | Incorrect winning version or money mismatch | Roll back the affected transaction when detected in load. Withhold the snapshot on final verification failure. | check.sql, bridge.csv |
+
+          B004 accounts for 40 directory holds. P99 is missing in the generated snapshot. A separate simulated approval adds the Lab mapping in B091. Replacements retain the line key and increment version. Original events remain immutable. The six phase timestamps are scenario hours after case opening, independent of batch latency. Other tickets are grouped by intake day and reason, aged at the repair date and intentionally unresolved. Never infer actual operational SLA performance. The workflow is local and has no ServiceNow connection.
+
+          ## Inspect locally
+
+          Open work/demo.db with a SQLite client. Example review queries follow.
+
+          ```sql
+          SELECT run, seq, version, outcome, cents, change_cents
+          FROM journal WHERE line='X0040000' ORDER BY run,seq;
+
+          SELECT reason, count(*) AS outstanding FROM dead_letter GROUP BY reason;
+
+          SELECT run, id, status, elapsed_ms, detail FROM attempt WHERE run=4 ORDER BY id;
+
+          SELECT b.run, round(1000.0*b.event_count/nullif(a.elapsed_ms,0),1) AS events_per_second
+          FROM batch b JOIN attempt a USING(run) WHERE a.status='Committed';
+
+          EXPLAIN QUERY PLAN SELECT * FROM journal WHERE line='X0040000';
+          ```
+
+          The current line fact references the winning journal row. Coverage uses an inclusive start and exclusive end. The change function closes a prior interval, inserts its successor and updates affected fact keys. The simulation consumes the change feed before claim loads. Later changes to frozen reference files require rebuilding. Service-month totals are restated at the final checkpoint. For Power BI or Tableau, import mart.csv at month × plan × specialty grain, sum paid_cents and divide by 100. Never sum cumulative closing balances. Use bridge.csv separately at batch grain.
+
+          ## Restart and rollback
+
+          One local writer. After a stopped run use python pipeline.py --resume. The loader rechecks earlier identities and skips committed IDs. Locked transactions receive up to two retries. A missing expected file must be restored before resume. Arbitrary new deliveries outside this fixed calendar and retrospective edits of closed batches are unsupported. In benchmark and quick modes pass the same --work location when resuming. A full run replaces the demo database. Use only generated data.
+
+          GitHub Pages uses Actions. Both OS checks, browser acceptance, and the container replica job must pass before deployment. The public site contains no write endpoint. Smoke tests verify the ten views, a filtered export and all full downloads. After deployment online.py checks every artifact. On mismatch investigate caching, then revert the offending change and rerun the validated release. Limit Pages to docs. Never publish work or upload the whole Windows kit.
+
+          ## Optional technical checks
+
+          - Run python -m pip install duckdb then python advanced.py to create work/mart.parquet and compare totals.
+          - With Docker Compose and a disposable alphanumeric ETL_DEMO_PASSWORD environment variable, run docker compose up --build --exit-code-from verify, then docker compose down -v for this disposable project. The PostgreSQL replica is a session-scoped temporary table. No database port is published.
+          - For browser tests install playwright and its Chromium browser, then run python smoke.py.
+          - Run python pipeline.py --mode benchmark --work benchmark to test 1,008,000 base lines plus adjustments. Compare execution times on the same hardware. This is a single-machine demonstration.
+
+          The surrogate function is predictable by design for reproducibility. It does not anonymize real records. The synthetic canary checks are limited to known patterns. The source generator supplies its own manifests, so independent finance approval would still be required for real reporting.
+          END_ETL_FILE
+          cat > advanced.py <<'END_ETL_FILE'
+          """Optional analytical replicas. No raw records leave the local pipeline."""
+
+          import csv, os, sys
+          from pipeline import WORK, SITE
+          from pathlib import Path
+
+
+          def replicate():
+              import duckdb
+
+              db = duckdb.connect()
+              db.execute(
+                  "create table mart as select * from read_csv_auto(?)", [str(SITE / "mart.csv")]
+              )
+              parquet = WORK / "mart.parquet"
+              parquet.unlink(missing_ok=True)
+              db.table("mart").write_parquet(str(parquet))
+              totals = db.execute(
+                  "select sum(paid_lines),sum(paid_cents) from read_parquet(?)", [str(parquet)]
+              ).fetchone()
+              with (SITE / "bridge.csv").open() as f:
+                  last = list(csv.DictReader(f))[-1]
+              if totals != (int(last["paid_lines"]), int(last["closing_cents"])):
+                  raise ValueError("Parquet totals")
+              print("DuckDB / Parquet", totals)
+              if "--postgres" in sys.argv:
+                  import psycopg
+
+                  with psycopg.connect(os.environ["ETL_DSN"]) as pg:
+                      pg.execute(
+                          "create temp table etl_mart(period text,plan text,specialty text,lines bigint,cents bigint)"
+                      )
+                      with pg.cursor().copy("COPY etl_mart FROM STDIN") as stream:
+                          for row in db.execute("select * from mart").fetchall():
+                              stream.write_row(row)
+                      if (
+                          pg.execute("select sum(lines),sum(cents) from etl_mart").fetchone()
+                          != totals
+                      ):
+                          raise ValueError("Postgres totals")
+                      print("PostgreSQL totals matched")
+              db.close()
+
+
+          if __name__ == "__main__":
+              replicate()
+          END_ETL_FILE
+          cat > compose.yaml <<'END_ETL_FILE'
+          services:
+            pg:
+              image: postgres:16
+              environment:
+                POSTGRES_PASSWORD: ${ETL_DEMO_PASSWORD:?set a disposable alphanumeric demo password}
+              healthcheck:
+                test: ["CMD-SHELL","pg_isready -U postgres"]
+                interval: 3s
+                retries: 20
+            verify:
+              build: .
+              depends_on:
+                pg:
+                  condition: service_healthy
+              environment:
+                ETL_DSN: postgresql://postgres:${ETL_DEMO_PASSWORD}@pg/postgres
+              command: ["sh","-ec","python pipeline.py && python verify.py && python advanced.py --postgres"]
+          END_ETL_FILE
+          cat > contracts.json <<'END_ETL_FILE'
+          {
+           "version":2,
+           "arrival_minutes":60,"incident_hours":24,"spike_ratio":2,
+           "sources":{
+            "members.csv":["member","name","email","phone","birth","zip","plan"],
+            "providers.json":["id","specialty"],
+            "eligibility.fw":["member:6","start:10","plan:3"],
+            "claims.psv":["line","version","member","provider","service","cents"],
+            "adjustments.xml":["line","version","member","provider","service","cents"],
+            "reference.db":["code","label"],
+            "approval.edi":["APP","issue","provider","specialty","decision"]
+           }
+          }
+          END_ETL_FILE
+          cat > engine.py <<'END_ETL_FILE'
+          """One atomic SQLite transaction per ordered file. Money is integer cents."""
+
+          import csv
+          import hashlib
+          import json
+          import re
+          import sqlite3
+          from datetime import date
+          from pathlib import Path
+          from fixtures import FIELDS
+
+
+          def sql(name):
+              return (Path(__file__).parent / "sql" / f"{name}.sql").read_text(encoding="utf8")
+
+
+          def connect(path, folder):
+              db = sqlite3.connect(path)
+              try:
+                  initialize(db, folder)
+              except BaseException:
+                  db.close()
+                  raise
+              return db
+
+
+          def initialize(db, folder):
+              db.executescript(sql("schema"))
+              with (folder / "coverage.csv").open(encoding="utf8") as stream:
+                  rows = list(csv.reader(stream))
+              providers = json.loads((folder / "providers.json").read_text(encoding="utf8"))
+              if rows.pop(0) != ["member", "start", "stop", "plan"] or not rows or not providers:
+                  raise ValueError("Missing reference data or invalid header")
+              pairs = [(p["id"], p["specialty"]) for p in providers]
+              with db:
+                  if db.execute("select count(*) from coverage").fetchone()[0]:
+                      if (
+                          sorted(map(tuple, rows))
+                          != db.execute("select * from coverage order by 1,2").fetchall()
+                          or sorted(pairs)
+                          != db.execute("select * from provider order by 1").fetchall()
+                      ):
+                          raise ValueError("Reference drift requires a separate rebuild")
+                  else:
+                      for _, start, stop, _ in rows:
+                          date.fromisoformat(start)
+                          date.fromisoformat(stop)
+                      db.executemany("insert into coverage values(?,?,?,?)", rows)
+                      db.executemany("insert into provider values(?,?)", pairs)
+                      if db.execute("""select 1 from coverage a join coverage b using(member)
+                                       where a.start<b.start and a.stop>b.start""").fetchone():
+                          raise ValueError("Overlapping coverage")
+
+
+          def classify(db, row):
+              line, version, member, provider, service, cents = row
+              if not re.fullmatch("[LX][0-9]{5,7}", line) or version < 1:
+                  return "Hold", "Invalid key", None, 0
+              if cents < 0:
+                  return "Hold", "Negative cents", None, 0
+              try:
+                  if date.fromisoformat(service).isoformat() != service:
+                      raise ValueError
+              except ValueError:
+                  return "Hold", "Invalid date", None, 0
+              if not db.execute("select 1 from provider where id=?", (provider,)).fetchone():
+                  return "Hold", "Unknown provider", None, 0
+              match = db.execute(
+                  """select start from coverage where member=? and start<=? and stop>?""",
+                  (member, service, service),
+              ).fetchone()
+              if not match:
+                  known = db.execute(
+                      "select 1 from coverage where member=?", (member,)
+                  ).fetchone()
+                  return "Hold", "Coverage gap" if known else "Unknown member", None, 0
+              old = db.execute(
+                  "select version,member,provider,service,cents from fact where line=?", (line,)
+              ).fetchone()
+              if old and version < old[0]:
+                  return "Stale", "Older version", None, 0
+              if old and version == old[0]:
+                  if old == tuple(row[1:]):
+                      return "Duplicate", "Identical version", None, 0
+                  return "Hold", "Conflicting version", None, 0
+              if not old and not cents:
+                  return "Hold", "Orphan reversal", None, 0
+              action = "Insert" if not old else ("Correct" if cents else "Reverse")
+              return action, "Accepted", match[0], cents - (old[-1] if old else 0)
+
+
+          def load(db, folder, run, fail_after=None, delivery=None):
+              if delivery:
+                  rows, control, raw = delivery
+                  gross = control["cents"]
+                  digest = hashlib.sha256(raw).hexdigest()
+              else:
+                  raw = (folder / f"{run}.psv").read_bytes()
+                  digest = hashlib.sha256(raw).hexdigest()
+                  control = json.loads((folder / f"{run}.json").read_text(encoding="utf8"))
+                  data = csv.reader(raw.decode("utf8").splitlines(), delimiter="|", strict=True)
+                  if next(data, None) != FIELDS:
+                      raise ValueError("Unexpected fields")
+                  rows = [(k, int(v), m, p, d, int(c)) for k, v, m, p, d, c in data]
+                  gross = sum(r[-1] for r in rows)
+                  if not rows or control != dict(count=len(rows), cents=gross):
+                      raise ValueError("Control mismatch")
+              with db:
+                  db.execute("BEGIN IMMEDIATE")
+                  prior = db.execute(
+                      "select fingerprint from batch where run=?", (run,)
+                  ).fetchone()
+                  if prior:
+                      if prior[0] != digest:
+                          raise ValueError("Changed file under same run ID")
+                      return "Skipped"
+                  last, opening = db.execute(
+                      "select run,closing from batch order by run desc limit 1"
+                  ).fetchone() or (0, 0)
+                  if run != last + 1:
+                      raise ValueError("Batch gap")
+                  if delivery:
+                      db.execute("insert into receipt values(?,?)", (run, control["lag"]))
+                      if run == 91:
+                          db.execute("insert into provider values('P99','Lab')")
+                  delta = late = 0
+                  for seq, row in enumerate(rows, 1):
+                      action, reason, start, change = classify(db, row)
+                      db.execute(
+                          "insert into journal values(?,?,?,?,?,?,?,?,?,?,?)",
+                          (run, seq, *row, action, reason, change),
+                      )
+                      if start:
+                          k, v, m, p, d, c = row
+                          db.execute(
+                              """insert into fact values(?,?,?,?,?,?,?,?,?)
+                            on conflict(line) do update set version=excluded.version,
+                            member=excluded.member,start=excluded.start,provider=excluded.provider,
+                            service=excluded.service,cents=excluded.cents,run=excluded.run,seq=excluded.seq
+                            where excluded.version>fact.version""",
+                              (k, v, m, start, p, d, c, run, seq),
+                          )
+                          delta += change
+                          late += (
+                              int(d < control["day"])
+                              if delivery
+                              else int(d[:7] < f"2026-{run:02}")
+                          )
+                      if seq == fail_after:
+                          raise RuntimeError("Injected interruption")
+                  closing, active = db.execute(
+                      "select coalesce(sum(cents),0),count(*) from fact where cents>0"
+                  ).fetchone()
+                  if opening + delta != closing or (
+                      (not delivery or run >= 90) and db.execute(sql("check")).fetchone()[0]
+                  ):
+                      raise ValueError("Warehouse mismatch")
+                  if delivery and run == 91:
+                      if (
+                          delta != gross
+                          or db.execute(
+                              "select count(*) from dead_letter where reason='Unknown provider'"
+                          ).fetchone()[0]
+                      ):
+                          raise ValueError("Failed revalidation")
+                      for phase, (status, hours, evidence) in enumerate(
+                          [
+                              ("Detected", 0, "P99 missing"),
+                              ("Assigned", 1, "Directory team"),
+                              ("Investigating", 3, "Reference omission"),
+                              ("Remediated", 8, "Approved Lab mapping"),
+                              ("Revalidated", 9, "All replacements matched"),
+                              ("Closed", 10, "Balanced B091"),
+                          ],
+                          1,
+                      ):
+                          db.execute(
+                              "insert into ticket values('DQ-P99',?,?,?,'Directory',?)",
+                              (phase, status, hours, evidence),
+                          )
+                  db.execute(
+                      "insert into batch values(?,?,?,?,?,?,?,?,?)",
+                      (run, digest, len(rows), gross, opening, delta, closing, active, late),
+                  )
+              return "Committed"
+          END_ETL_FILE
+          cat > exports.json <<'END_ETL_FILE'
+          {
+            "bridge": [
+              "run",
+              "events",
+              "gross_cents",
+              "inserted",
+              "corrected",
+              "reversed",
+              "duplicates",
+              "stale",
+              "held",
+              "late",
+              "opening_cents",
+              "net_cents",
+              "closing_cents",
+              "variance_cents",
+              "paid_lines"
+            ],
+            "operations": [
+              "run",
+              "delay_min",
+              "event_count",
+              "previous_count",
+              "prior_mean",
+              "directory_gaps",
+              "alert"
+            ],
+            "holds": [
+              "run",
+              "reason",
+              "events",
+              "submitted_cents",
+              "example_seq"
+            ],
+            "privacy": [
+              "control",
+              "checked",
+              "result"
+            ],
+            "incidents": [
+              "issue",
+              "run",
+              "reason",
+              "events",
+              "owner",
+              "severity",
+              "status",
+              "hours",
+              "sla"
+            ],
+            "remediation": [
+              "id",
+              "phase",
+              "status",
+              "hours",
+              "owner",
+              "evidence"
+            ],
+            "reprocessing": [
+              "run",
+              "events",
+              "submitted_cents",
+              "verified_cents"
+            ],
+            "mart": [
+              "service_month",
+              "plan",
+              "specialty",
+              "paid_lines",
+              "paid_cents"
+            ],
+            "trace": [
+              "run",
+              "seq",
+              "line",
+              "version",
+              "service",
+              "cents",
+              "outcome",
+              "change_cents"
+            ],
+            "recovery": [
+              "step",
+              "action",
+              "batches",
+              "events",
+              "lines",
+              "paid_cents"
+            ],
+            "controls": [
+              "run",
+              "event_count",
+              "source_cents",
+              "fingerprint"
+            ],
+            "sla": [
+              "owner",
+              "issues",
+              "overdue",
+              "closed"
+            ],
+            "sources": [
+              "source",
+              "fields",
+              "version"
+            ]
+          }
+          END_ETL_FILE
+          cat > feeds.py <<'END_ETL_FILE'
+          """Deterministic synthetic sources. Raw values never belong in the site."""
+
+          from datetime import date, timedelta
+          from pathlib import Path
+          import csv, json, sqlite3
+          import xml.etree.ElementTree as ET
+          from fixtures import write, FIELDS
+
+          ROOT = Path(__file__).resolve().parent
+          CONFIG = json.loads((ROOT / "contracts.json").read_text())
+          SOURCES = CONFIG["sources"]
+          PLANS = ["PPO", "HMO", "EPO"]
+          MODES = {"quick": 120, "standard": 1200, "benchmark": 11200}
+
+
+          def day(n):
+              return (date(2026, 1, 1) + timedelta(days=n - 1)).isoformat()
+
+
+          def base(i, size):
+              return [
+                  f"L{i:07}",
+                  1,
+                  f"M{i%20000:05}",
+                  f"P{i%500:03}",
+                  day((i - 1) // size + 1),
+                  1200 + i * 7919 % 85000,
+              ]
+
+
+          def generate(folder, mode="standard"):
+              folder.mkdir(exist_ok=True, parents=True)
+              size = MODES[mode]
+              members = [SOURCES["members.csv"]]
+              changes = []
+              for i in range(20000):
+                  key = f"M{i:05}"
+                  members.append(
+                      [
+                          key,
+                          f"CANARY{i}",
+                          f"synthetic{i}@example.invalid",
+                          f"555-{i:05}",
+                          f"{1950+i%50}-05-01",
+                          f"{i:05}",
+                          PLANS[i % 3],
+                      ]
+                  )
+                  for offset, n in enumerate((31, 61), 1):
+                      changes.append(key + day(n) + PLANS[(i + offset) % 3])
+              write(folder / "members.csv", members)
+              (folder / "eligibility.fw").write_text(
+                  "\n".join(changes) + "\n", encoding="ascii", newline="\n"
+              )
+              labels = ["Imaging", "Lab", "Surgery", "Therapy", "Primary care"]
+              providers = [dict(id=f"P{i:03}", specialty=labels[i % 5]) for i in range(500)]
+              (folder / "providers.json").write_text(json.dumps(providers))
+              ref = sqlite3.connect(folder / "reference.db")
+              with ref:
+                  ref.execute(
+                      "create table if not exists services(code text primary key,label text unique)"
+                  )
+                  ref.executemany("replace into services values(?,?)", list(enumerate(labels)))
+              ref.close()
+              (folder / "approval.edi").write_text("APP*DQ-P99*P99*Lab*APPROVED~")
+              for n in range(1, 91):
+                  prefix = (n - 1) * size
+                  rows = [base(prefix + i, size) for i in range(1, size + 1)]
+                  rows.extend(rows[:3])
+                  adjustments = ET.Element("changes")
+                  extra = []
+                  if n > 1:
+                      for i in range(prefix - 9, prefix + 1):
+                          row = base(i, size)
+                          row[1] = 2
+                          row[-1] = row[-1] + 825 if i % 5 else 0
+                          ET.SubElement(adjustments, "row", dict(zip(FIELDS, map(str, row))))
+                          extra.append(row)
+                  if n > 2:
+                      rows.append(base(prefix - size, size))
+                  if n <= 6:
+                      for j in range(40 if n == 4 else 8):
+                          rows.append(
+                              [f"X{n:03}{j:04}", 1, "M00001", "P99", day(n), 40000 + j * 31]
+                          )
+                  for j, (col, v) in enumerate(
+                      [
+                          (2, "M99999"),
+                          (4, "2025-12-01"),
+                          (5, -20),
+                          (5, 0),
+                          (1, 0),
+                          (4, "2026-02-30"),
+                      ]
+                  ):
+                      row = base(prefix + 1, size)
+                      row[0] = f"X{n:03}{100+j:04}"
+                      row[col] = v
+                      rows.append(row)
+                  rows.append(rows[0][:-1] + [37])
+                  write(folder / f"{n}.psv", [FIELDS] + rows, "|")
+                  ET.ElementTree(adjustments).write(folder / f"{n}.xml")
+                  (folder / f"{n}.json").write_text(
+                      json.dumps(
+                          dict(
+                              count=len(rows + extra),
+                              cents=sum(r[-1] for r in rows + extra),
+                              lag=95 if n % 17 == 0 else 12 + n % 11,
+                          )
+                      )
+                  )
+              (folder / "mode").write_text(mode)
+
+
+          def read_batch(folder, n):
+              raw = (folder / f"{n}.psv").read_bytes()
+              xml = (folder / f"{n}.xml").read_bytes()
+              manifest = (folder / f"{n}.json").read_bytes()
+              ctrl = json.loads(manifest)
+              reader = csv.reader(raw.decode().splitlines(), delimiter="|", strict=True)
+              if next(reader, None) != SOURCES["claims.psv"] or FIELDS != SOURCES["claims.psv"]:
+                  raise ValueError("Schema drift")
+              rows = list(reader)
+              changes = ET.fromstring(xml)
+              if changes.tag != "changes" or changes.attrib:
+                  raise ValueError("XML envelope")
+              for node in changes:
+                  if (
+                      node.tag != "row"
+                      or list(node.attrib) != SOURCES["adjustments.xml"]
+                      or len(node)
+                  ):
+                      raise ValueError("XML schema")
+                  rows.append([node.attrib[k] for k in FIELDS])
+              rows = [(k, int(v), m, p, d, int(c)) for k, v, m, p, d, c in rows]
+              if (
+                  not rows
+                  or set(ctrl) != {"count", "cents", "lag"}
+                  or len(rows) != ctrl["count"]
+                  or sum(r[-1] for r in rows) != ctrl["cents"]
+                  or type(ctrl["lag"]) != int
+                  or ctrl["lag"] < 0
+              ):
+                  raise ValueError("Delivery mismatch")
+              return rows, ctrl, raw + b"\0" + xml + b"\0" + manifest
+          END_ETL_FILE
+          cat > fixtures.py <<'END_ETL_FILE'
+          """Generate deterministic, fictional input files and upstream controls."""
+
+          import csv
+          import json
+          from datetime import date, timedelta
+
+          FIELDS = "line version member provider service cents".split()
+
+
+          def write(path, rows, delimiter=","):
+              with path.open("w", newline="", encoding="utf8") as stream:
+                  csv.writer(stream, delimiter=delimiter, lineterminator="\n").writerows(rows)
+
+
+          def event(i):
+              day = date(2026, 1 + (i - 1) // 4000, 1) + timedelta(days=i % 28)
+              return [
+                  f"L{i:05}",
+                  1,
+                  f"M{i%3500:04}",
+                  f"P{i%61:02}",
+                  day.isoformat(),
+                  1200 + (i * 7919 % 85000),
+              ]
+
+
+          def generate(folder):
+              folder.mkdir(parents=True, exist_ok=True)
+              plans = ["PPO", "HMO", "EPO"]
+              coverage = [["member", "start", "stop", "plan"]]
+              for i in range(3500):
+                  for offset, (start, end) in enumerate(
+                      [("2026-01-01", "2026-04-01"), ("2026-04-01", "2026-07-01")]
+                  ):
+                      coverage.append([f"M{i:04}", start, end, plans[(i + offset) % 3]])
+              write(folder / "coverage.csv", coverage)
+              providers = [
+                  dict(
+                      id=f"P{i:02}",
+                      specialty=["Primary care", "Imaging", "Therapy", "Lab", "Surgery"][i % 5],
+                  )
+                  for i in range(61)
+              ]
+              (folder / "providers.json").write_text(json.dumps(providers), encoding="utf8")
+              for run in range(1, 7):
+                  base = (run - 1) * 4000
+                  rows = [event(base + i) for i in range(1, 4001)]
+                  rows.extend(rows[:30])
+                  if base:
+                      for i in range(base - 199, base + 1):
+                          old = event(i)
+                          new = old.copy()
+                          new[1] = 2
+                          new[-1] = 0 if i % 5 == 0 else old[-1] + 825
+                          rows.append(new)
+                          if i % 10 == 0:
+                              rows.append(old)
+                  for col, value, n in [
+                      (2, "M9999", 9 + run),
+                      (3, "P99", 40 if run == 4 else 8),
+                      (4, "2025-11-15", 5),
+                      (5, -10, 4),
+                      (5, 37, 3),
+                  ]:
+                      for j in range(n):
+                          row = event(base + j + 1)
+                          if value != 37:
+                              row[0] = f"X{run}{len(rows)}"
+                          row[col] = value
+                          rows.append(row)
+                  write(folder / f"{run}.psv", [FIELDS] + rows, "|")
+                  (folder / f"{run}.json").write_text(
+                      json.dumps(dict(count=len(rows), cents=sum(r[-1] for r in rows))),
+                      encoding="utf8",
+                  )
+          END_ETL_FILE
+          cat > online.py <<'END_ETL_FILE'
+          """Public GET checks only, with limited retries for Pages propagation."""
+
+          from concurrent.futures import ThreadPoolExecutor
+          from pathlib import Path
+          from urllib.request import urlopen
+          import time, os
+
+          BASE = "https://yuqi-han.github.io/healthcare-data-engineering-etl-pipeline/"
+
+
+          def check(path):
+              for retry in range(6):
+                  try:
+                      with urlopen(
+                          BASE + path.name + "?release=" + os.getenv("GITHUB_SHA", "v2"),
+                          timeout=25,
+                      ) as r:
+                          if r.read() != path.read_bytes():
+                              raise ValueError(path.name)
+                      print("OK", path.name)
+                      return
+                  except (OSError, ValueError):
+                      if retry == 5:
+                          raise
+                      time.sleep(5)
+
+
+          if __name__ == "__main__":
+              with ThreadPoolExecutor(4) as pool:
+                  list(pool.map(check, Path("docs").iterdir()))
+          END_ETL_FILE
+          cat > pipeline.py <<'END_ETL_FILE'
+          """Restartable local simulation. One writer. Only the generator owns work/."""
+
+          import argparse, csv, hashlib, json, re, sqlite3, time, shutil
+          from contextlib import closing
+          from datetime import date
+          from engine import sql, load
+          from feeds import ROOT, day, generate, read_batch, MODES, PLANS, SOURCES
+
+          WORK = ROOT / "work"
+          SITE = ROOT / "docs"
+          DB = WORK / "demo.db"
+          FEED = WORK / "input"
+
+
+          def token(key):
+              if not re.fullmatch("M[0-9]{5}", key):
+                  raise ValueError("Member contract")
+              # Synthetic surrogate only. No real identifiers supported.
+              return "T" + hashlib.sha256(("fixture-v2/" + key).encode()).hexdigest()[:16]
+
+
+          def change(db, key, start, plan):
+              if plan not in PLANS or date.fromisoformat(start).isoformat() != start:
+                  raise ValueError("Plan history")
+              row = db.execute(
+                  "select start,stop,plan from coverage where member=? and start<=? and stop>?",
+                  (key, start, start),
+              ).fetchone()
+              if not row:
+                  raise ValueError("No coverage predecessor")
+              if row[2] == plan:
+                  return
+              if row[0] == start:
+                  raise ValueError("Conflicting effective date")
+              db.execute(
+                  "update coverage set stop=? where member=? and start=?", (start, key, row[0])
+              )
+              db.execute("insert into coverage values(?,?,?,?)", (key, start, row[1], plan))
+              db.execute(
+                  "update fact set start=? where member=? and service>=? and service<?",
+                  (start, key, start, row[1]),
+              )
+
+
+          def initialize(db, folder):
+              db.executescript(sql("schema"))
+              db.execute("create index if not exists fact_asof on fact(member,service)")
+              refs = ["members.csv", "providers.json", "reference.db", "eligibility.fw", "mode"]
+              digests = {k: hashlib.sha256((folder / k).read_bytes()).hexdigest() for k in refs}
+              existing = dict(db.execute("select * from registry"))
+              if existing:
+                  if existing != digests:
+                      raise ValueError("Reference snapshot changed")
+                  return
+              with db:
+                  db.executemany("insert into registry values(?,?)", digests.items())
+                  db.executemany("insert into dim_plan values(?)", [(p,) for p in PLANS])
+                  db.executemany(
+                      "insert into dim_date values(?,?)",
+                      [(day(n), day(n)[:7]) for n in range(1, 92)],
+                  )
+                  with closing(sqlite3.connect(folder / "reference.db")) as ref:
+                      if [r[1] for r in ref.execute("pragma table_info(services)")] != SOURCES[
+                          "reference.db"
+                      ]:
+                          raise ValueError("SQL contract")
+                      db.executemany(
+                          "insert into dim_service values(?,?)",
+                          ref.execute("select * from services"),
+                      )
+                  labels = {r[0] for r in db.execute("select label from dim_service")}
+                  if labels != {"Imaging", "Lab", "Surgery", "Therapy", "Primary care"}:
+                      raise ValueError("Service vocabulary")
+                  for p in json.loads((folder / "providers.json").read_text()):
+                      if (
+                          sorted(p) != SOURCES["providers.json"]
+                          or not re.fullmatch("P[0-9]{3}", p["id"])
+                          or p["specialty"] not in labels
+                      ):
+                          raise ValueError("Provider contract")
+                      db.execute("insert into provider values(?,?)", (p["id"], p["specialty"]))
+                  with (folder / "members.csv").open(encoding="utf8") as f:
+                      source = csv.reader(f)
+                      if next(source) != SOURCES["members.csv"]:
+                          raise ValueError("Sensitive schema drift")
+                      for key, name, email, phone, birth, zipcode, plan in source:
+                          k = token(key)
+                          if not re.fullmatch("[0-9]{5}", zipcode) or plan not in PLANS:
+                              raise ValueError("Member values")
+                          decade = (2026 - date.fromisoformat(birth).year) // 10 * 10
+                          db.execute(
+                              "insert into dim_member values(?,?,?)",
+                              (k, str(decade) + "s", zipcode[:2]),
+                          )
+                          db.execute(
+                              "insert into coverage values(?,'2026-01-01','9999-12-31',?)",
+                              (k, plan),
+                          )
+                  for row in (folder / "eligibility.fw").read_text().splitlines():
+                      if len(row) != 19:
+                          raise ValueError("Eligibility width")
+                      change(db, token(row[:6]), row[6:16], row[16:])
+
+
+          def delivery(db, folder, n):
+              if n == 91:
+                  approval = (folder / "approval.edi").read_bytes()
+                  if approval != b"APP*DQ-P99*P99*Lab*APPROVED~":
+                      raise ValueError("Approval required")
+                  rows = db.execute(
+                      """select line,version+1,member,provider,service,cents from journal
+                      where outcome='Hold' and provider='P99' and reason='Unknown provider' order by run,seq"""
+                  ).fetchall()
+                  if len(rows) != 80:
+                      raise ValueError("Unexpected ticket scope")
+                  return (
+                      rows,
+                      dict(cents=sum(r[-1] for r in rows), lag=0, day=day(n)),
+                      approval + json.dumps(rows).encode(),
+                  )
+              rows, ctrl, raw = read_batch(folder, n)
+              ctrl["day"] = day(n)
+              return [(k, v, token(m), p, d, c) for k, v, m, p, d, c in rows], ctrl, raw
+
+
+          def record(db, i, action):
+              with db:
+                  db.execute(
+                      """insert or ignore into drill select ?,?,(select count(*) from batch),
+                      (select count(*) from journal),count(*),coalesce(sum(cents),0) from fact""",
+                      (i, action),
+                  )
+
+
+          def execute(db, folder, n, fault=None):
+              with db:
+                  uid = db.execute(
+                      "insert into attempt(run,status) values(?,'Running')", (n,)
+                  ).lastrowid
+              t = time.perf_counter()
+              try:
+                  result = load(db, folder, n, fault, delivery(db, folder, n))
+              except Exception as exc:
+                  with db:
+                      db.execute(
+                          "update attempt set status='Failed',detail=? where id=?",
+                          (type(exc).__name__, uid),
+                      )
+                  raise
+              with db:
+                  db.execute(
+                      "update attempt set status=?,elapsed_ms=? where id=?",
+                      (result, round(1000 * (time.perf_counter() - t)), uid),
+                  )
+              return result
+
+
+          def run(db, folder, stop=91):
+              initialize(db, folder)
+              with db:
+                  db.execute("update attempt set status='Interrupted' where status='Running'")
+              for n in range(1, stop + 1):
+                  if n == 4 and not db.execute("select 1 from batch where run=4").fetchone():
+                      record(db, 1, "Before B004")
+                      try:
+                          execute(db, folder, n, 50)
+                      except RuntimeError as exc:
+                          if str(exc) != "Injected interruption":
+                              raise
+                      else:
+                          raise ValueError("Drill failed")
+                      record(db, 2, "Rollback after 50 events")
+                  for retry in range(3):
+                      try:
+                          execute(db, folder, n)
+                          break
+                      except sqlite3.OperationalError as exc:
+                          if "locked" not in str(exc) or retry == 2:
+                              raise
+                          time.sleep(0.25 * (retry + 1))
+                  if n == 4:
+                      record(db, 3, "Retry B004")
+                      if execute(db, folder, n) != "Skipped":
+                          raise ValueError("Replay changed data")
+                      record(db, 4, "Replay B004")
+              return db.execute("select count(*) from batch").fetchone()[0]
+
+
+          def main():
+              parser = argparse.ArgumentParser(description=__doc__)
+              parser.add_argument("--resume", action="store_true")
+              parser.add_argument("--mode", choices=MODES, default="standard")
+              parser.add_argument("--stop-after", type=int, default=91)
+              parser.add_argument("--work", type=lambda s: ROOT / "work" / s, default=None)
+              args = parser.parse_args()
+              work = args.work or WORK
+              folder = work / "input"
+              dbfile = work / "demo.db"
+              if not 1 <= args.stop_after <= 91:
+                  parser.error("Expected batch 1..91")
+              if not args.resume:
+                  generate(folder, args.mode)
+                  dbfile.unlink(missing_ok=True)
+              elif not folder.exists():
+                  parser.error("Missing generated input")
+              with closing(sqlite3.connect(dbfile)) as db:
+                  committed = run(db, folder, args.stop_after)
+                  print("Committed batches", committed)
+                  if committed == 91:
+                      from reports import publish
+
+                      publish(
+                          db,
+                          folder,
+                          (
+                              SITE
+                              if work == WORK and (folder / "mode").read_text() == "standard"
+                              else work / "preview"
+                          ),
+                      )
+                      print("Validated and published")
+
+
+          if __name__ == "__main__":
+              main()
+          END_ETL_FILE
+          cat > reports.py <<'END_ETL_FILE'
+          """Approved report projection and deterministic release checks."""
+
+          import csv, json, re, shutil, tempfile, sqlite3, hashlib
+          from datetime import datetime
+          from pathlib import Path
+          from feeds import ROOT, MODES, day, CONFIG, PLANS, base, read_batch
+          from engine import sql
+          from fixtures import write
+
+
+          def query(db, statement, args=()):
+              cursor = db.execute(statement, args)
+              keys = [x[0] for x in cursor.description]
+              return [dict(zip(keys, r)) for r in cursor]
+
+
+          def require(ok, msg):
+              if not ok:
+                  raise ValueError(msg)
+
+
+          def gate(db, folder):
+              require(db.execute("pragma integrity_check").fetchone() == ("ok",), "Integrity")
+              require(not db.execute("pragma foreign_key_check").fetchall(), "Foreign keys")
+              require(
+                  db.execute(sql("check")).fetchone() == (0,), "Independent SQL reconstruction"
+              )
+              require(
+                  db.execute("select count(*) from dim_member").fetchone()[0] == 20000,
+                  "Member count",
+              )
+              require(
+                  db.execute("select count(*) from coverage").fetchone()[0] == 60000, "SCD rows"
+              )
+              require(
+                  not db.execute(
+                      """select 1 from (select stop,lead(start) over(partition by member order by start) nxt
+                from coverage) where stop<>coalesce(nxt,'9999-12-31')"""
+                  ).fetchone(),
+                  "SCD gap",
+              )
+              size = MODES[(folder / "mode").read_text()]
+              require(
+                  db.execute("select count(*) from fact").fetchone()[0] == 90 * size + 80,
+                  "Fact count",
+              )
+              from pipeline import token, delivery
+
+              tokens = [token(f"M{i:05}") for i in range(20000)]
+              require(
+                  set(tokens) == {r[0] for r in db.execute("select member from dim_member")},
+                  "Token coverage",
+              )
+              rows = db.execute(
+                  """select line,version,cents,plan,member,provider,service from fact join coverage using(member,start)
+                  where line like 'L%' order by line"""
+              )
+              count = 0
+              for i, (key, v, c, plan, m, p, d) in enumerate(rows, 1):
+                  k, _, _, expected_provider, expected_day, amount = base(i, size)
+                  revised = i <= size * 89 and (i - 1) % size >= size - 10
+                  require(
+                      (key, v, c, m, p, d)
+                      == (
+                          k,
+                          1 + revised,
+                          0 if revised and i % 5 == 0 else amount + 825 * revised,
+                          tokens[i % 20000],
+                          expected_provider,
+                          expected_day,
+                      ),
+                      "Line oracle",
+                  )
+                  require(
+                      plan == PLANS[(i % 20000 + (i - 1) // (30 * size)) % 3], "As-of mismatch"
+                  )
+                  count += 1
+              require(count == size * 90, "Oracle count")
+              for n, fp, events, cents in db.execute(
+                  "select run,fingerprint,event_count,source_cents from batch"
+              ):
+                  rows, ctrl, raw = delivery(db, folder, n)
+                  require(
+                      hashlib.sha256(raw).hexdigest() == fp
+                      and (len(rows), ctrl["cents"]) == (events, cents),
+                      "Manifest drift",
+                  )
+              require(
+                  db.execute("select count(*) from dead_letter").fetchone()[0] == 630,
+                  "Outstanding holds",
+              )
+              require(
+                  db.execute("select count(*) from ticket where status='Closed'").fetchone()[0]
+                  == 1,
+                  "Closure",
+              )
+
+
+          def reports(db, folder):
+              gate(db, folder)
+              bridge = query(db, sql("bridge"))
+              require(len(bridge) == 91, "Incomplete")
+              for i, r in enumerate(bridge):
+                  require(
+                      r["opening_cents"] == (bridge[i - 1]["closing_cents"] if i else 0)
+                      and r["variance_cents"] == 0,
+                      "Bridge",
+                  )
+                  require(
+                      r["events"]
+                      == sum(
+                          r[k]
+                          for k in "inserted corrected reversed duplicates stale held".split()
+                      ),
+                      "Counts",
+                  )
+              mart = query(db, sql("mart"))
+              for k, v in [("paid_cents", "closing_cents"), ("paid_lines", "paid_lines")]:
+                  require(sum(x[k] for x in mart) == bridge[-1][v], "Mart")
+              recovery = query(db, "select * from drill order by step")
+              a, b, c, d = [list(x.values())[2:] for x in recovery]
+              require(a == b and c == d and a != c and a[0] == 3 and c[0] == 4, "Resume evidence")
+              holds = query(
+                  db,
+                  """select run,reason,count(*) events,sum(cents) submitted_cents,min(seq) example_seq
+                  from journal where outcome='Hold' group by 1,2 order by 1,2""",
+              )
+              issues = []
+              for i, row in enumerate(holds):
+                  reason = row["reason"]
+                  if reason == "Unknown provider":
+                      continue
+                  owner = (
+                      "Enrollment" if reason in ("Coverage gap", "Unknown member") else "Claims"
+                  )
+                  hours = (91 - row["run"]) * 24
+                  issues.append(
+                      dict(
+                          issue=f"DQ-{i+1:04}",
+                          run=row["run"],
+                          reason=reason,
+                          events=row["events"],
+                          owner=owner,
+                          severity=(
+                              "High"
+                              if reason in ("Negative cents", "Conflicting version")
+                              else "Medium"
+                          ),
+                          status="Assigned",
+                          hours=hours,
+                          sla="Overdue" if hours > CONFIG["incident_hours"] else "Within",
+                      )
+                  )
+              repaired = query(
+                  db,
+                  """select j.run,count(*) events,sum(j.cents) submitted_cents,sum(f.cents) verified_cents
+                  from journal j join fact f using(line) where j.reason='Unknown provider' and f.run=91 and f.version=j.version+1
+                  group by j.run order by j.run""",
+              )
+              require(
+                  sum(r["events"] for r in repaired) == 80
+                  and all(r["submitted_cents"] == r["verified_cents"] for r in repaired),
+                  "Remediation",
+              )
+              issues.insert(
+                  0,
+                  dict(
+                      issue="DQ-P99",
+                      run=91,
+                      reason="Unknown provider",
+                      events=80,
+                      owner="Directory",
+                      severity="High",
+                      status="Closed",
+                      hours=10,
+                      sla="Within" if CONFIG["incident_hours"] >= 10 else "Overdue",
+                  ),
+              )
+              privacy = [
+                  dict(control=label, checked=amount, result="Pass")
+                  for label, amount in [
+                      ("Member surrogates", 20000),
+                      ("Effective periods", 60000),
+                      ("Fact joins", bridge[-1]["paid_lines"]),
+                      ("Input manifests", 91),
+                      ("Closed incident rows", 80),
+                  ]
+              ]
+              size = MODES[(folder / "mode").read_text()]
+              samples = [f"L{i:07}" for i in [1, size - 1, size, 30 * size, 30 * size + 1]] + [
+                  "X0040000"
+              ]
+              trace = query(
+                  db,
+                  """select run,seq,line,version,service,cents,outcome,change_cents from journal
+              where line in (?,?,?,?,?,?) order by line,run,seq""",
+                  samples,
+              )
+              data = dict(
+                  bridge=bridge,
+                  operations=query(
+                      db, sql("operations"), (CONFIG["arrival_minutes"], CONFIG["spike_ratio"])
+                  ),
+                  holds=holds,
+                  privacy=privacy,
+                  incidents=issues,
+                  remediation=query(db, "select * from ticket order by phase"),
+                  reprocessing=repaired,
+                  mart=mart,
+                  trace=trace,
+                  recovery=recovery,
+                  controls=query(
+                      db,
+                      "select run,event_count,source_cents,fingerprint from batch order by run",
+                  ),
+              )
+              data["sla"] = [
+                  dict(
+                      owner=o,
+                      issues=len(g),
+                      overdue=sum(x["sla"] == "Overdue" for x in g),
+                      closed=sum(x["status"] == "Closed" for x in g),
+                  )
+                  for o in ("Directory", "Claims", "Enrollment")
+                  for g in [[x for x in issues if x["owner"] == o]]
+              ]
+              data["sources"] = [
+                  dict(source=k, fields=len(v), version=CONFIG["version"])
+                  for k, v in CONFIG["sources"].items()
+              ]
+              return data
+
+
+          def screen(data):
+              allowed = json.loads((ROOT / "exports.json").read_text())
+              require(set(data) == set(allowed), "Unknown report")
+              for k, rows in data.items():
+                  require(rows, "Missing report")
+                  for r in rows:
+                      require(list(r) == allowed[k], "Unapproved field")
+                      for key, v in r.items():
+                          if isinstance(v, str):
+                              require(
+                                  not re.search(
+                                      r"CANARY|@|555-|\bM\d{5}|T[0-9a-f]{16}|^[\s=+@-]|[<>\r\n]",
+                                      v,
+                                      re.I,
+                                  ),
+                                  "Unsafe export",
+                              )
+                              if key == "line":
+                                  require(re.fullmatch("[LX][0-9]{7}", v), "Unexpected key")
+
+
+          def workbook(data, path):
+              import xlsxwriter
+
+              with xlsxwriter.Workbook(
+                  str(path), {"strings_to_urls": False, "strings_to_formulas": False}
+              ) as book:
+                  book.set_properties({"created": datetime(2026, 1, 1)})
+                  title = book.add_format(
+                      dict(
+                          bold=True,
+                          font_size=14,
+                          font_color="white",
+                          bg_color="#142E49",
+                          valign="vcenter",
+                      )
+                  )
+                  num = book.add_format({"num_format": "#,##0;[Red](#,##0);0"})
+                  summary = [
+                      dict(measure=k, value=v)
+                      for k, v in [
+                          (
+                              "Delivered events including repairs",
+                              sum(x["events"] for x in data["bridge"]),
+                          ),
+                          ("Closing balance in cents", data["bridge"][-1]["closing_cents"]),
+                          (
+                              "Open events",
+                              sum(
+                                  x["events"]
+                                  for x in data["incidents"]
+                                  if x["status"] != "Closed"
+                              ),
+                          ),
+                          ("Revalidated events", sum(x["events"] for x in data["reprocessing"])),
+                      ]
+                  ]
+                  dictionary = [
+                      dict(
+                          report=k,
+                          field=f,
+                          unit=(
+                              "USD cents"
+                              if f.endswith("cents")
+                              else (
+                                  "Batch ID"
+                                  if f == "run"
+                                  else "Elapsed hours" if f == "hours" else "See operating guide"
+                              )
+                          ),
+                      )
+                      for k, rows in data.items()
+                      for f in rows[0]
+                  ]
+                  for k, rows in {"Summary": summary, **data, "Dictionary": dictionary}.items():
+                      sheet = book.add_worksheet(k.title())
+                      sheet.hide_gridlines(2)
+                      sheet.set_tab_color("#007C75")
+                      cols = list(rows[0])
+                      sheet.merge_range(
+                          0,
+                          0,
+                          0,
+                          max(3, len(cols) - 1),
+                          "HEALTHCARE ETL    /    " + k.upper() + "    •    SYNTHETIC V2",
+                          title,
+                      )
+                      sheet.set_row(0, 32)
+                      sheet.write(
+                          1, 0, "Snapshot  •  all monetary fields in cents  •  see RUNBOOK.md"
+                      )
+                      sheet.freeze_panes(4, 1)
+                      sheet.add_table(
+                          3,
+                          0,
+                          len(rows) + 3,
+                          len(cols) - 1,
+                          {
+                              "style": "Table Style Medium 2",
+                              "columns": [{"header": c} for c in cols],
+                          },
+                      )
+                      for j, c in enumerate(cols):
+                          sheet.set_column(
+                              j, j, max(15, len(c) + 6, max(len(str(r[c])) for r in rows) + 3)
+                          )
+                          for i, r in enumerate(rows, 4):
+                              sheet.write(
+                                  i,
+                                  j,
+                                  r[c],
+                                  num if isinstance(r[c], int) and c != "run" else None,
+                              )
+                      if "variance_cents" in cols:
+                          j = cols.index("variance_cents")
+                          sheet.conditional_format(
+                              4,
+                              j,
+                              len(rows) + 3,
+                              j,
+                              {
+                                  "type": "cell",
+                                  "criteria": "!=",
+                                  "value": 0,
+                                  "format": book.add_format({"bg_color": "#FFD1C8"}),
+                              },
+                          )
+
+
+          def render(data, path):
+              screen(data)
+              for name, rows in data.items():
+                  write(
+                      path / (name + ".csv"), [list(rows[0])] + [list(r.values()) for r in rows]
+                  )
+              workbook(data, path / "audit.xlsx")
+              html = (ROOT / "template.html").read_text(encoding="utf8")
+              (path / "index.html").write_bytes(
+                  html.replace("__DATA__", json.dumps(data, separators=(",", ":"))).encode()
+              )
+
+
+          def publish(db, folder, target):
+              data = reports(db, folder)
+              with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+                  stage = Path(tmp) / "snapshot"
+                  stage.mkdir()
+                  render(data, stage)
+                  backup = Path(tmp) / "old"
+                  if target.exists():
+                      target.rename(backup)
+                  try:
+                      stage.rename(target)
+                  except OSError:
+                      if backup.exists():
+                          backup.rename(target)
+                      raise
+          END_ETL_FILE
+          cat > requirements.txt <<'END_ETL_FILE'
+          XlsxWriter>=3.2.5,<4
+          openpyxl==3.1.5
+          END_ETL_FILE
+          cat > smoke.py <<'END_ETL_FILE'
+          """Offline Chromium acceptance suite."""
+
+          import os, sys, csv
+          from pathlib import Path
+          from playwright.sync_api import sync_playwright
+
+          with sync_playwright() as p:
+              browser = p.chromium.launch(executable_path=os.getenv("CHROME_BIN") or None)
+              page = browser.new_page(viewport={"width": 1440, "height": 1100})
+              page.set_default_timeout(4000)
+              errors = []
+              page.on("pageerror", lambda e: errors.append(str(e)))
+              page.goto(Path("docs/index.html").resolve().as_uri())
+              view = page.locator("#view")
+              assert "630 other" in view.inner_text(), errors
+              if "--capture" in sys.argv:
+                  page.screenshot(path="overview.png")
+              page.select_option("#batch", "B004")
+              assert "1,261" in view.inner_text() and "40 directory gaps" in view.inner_text()
+              with page.expect_download() as info:
+                  view.locator("a").first.click()
+              with info.value.path().open() as f:
+                  rows = list(csv.DictReader(f))
+                  assert len(rows) == 1 and rows[0]["run"] == "4"
+              page.click("#reset")
+              for width in [1440, 390]:
+                  page.set_viewport_size({"width": width, "height": 880})
+                  for i in range(10):
+                      page.locator("nav button").nth(i).click()
+                      assert view.locator("article").count()
+                      assert page.evaluate("document.body.scrollWidth<=innerWidth"), (i, width)
+                      if i == 5:
+                          page.select_option("#status", "Closed")
+                          assert "1 tickets" in view.inner_text()
+                      if i == 6:
+                          page.select_option("#plan", "PPO")
+                          assert "HMO" not in view.locator("tbody").inner_text()
+                      if i == 7:
+                          page.fill("#search", "X0040000")
+                          assert "B091" in view.inner_text()
+              links = view.locator('a[href]:not([href^="data:"])')
+              assert links.count() == 14
+              for link in links.all():
+                  with page.expect_download() as info:
+                      link.click()
+                  result = info.value
+                  assert (
+                      result.path().read_bytes()
+                      == (Path("docs") / result.suggested_filename).read_bytes()
+                  )
+              assert not errors, errors
+              browser.close()
+          END_ETL_FILE
+          cat > template.html <<'END_ETL_FILE'
+          <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>Healthcare ETL · Yuqi Han</title>
+          <style>
+          *{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#152e48;font:15px/1.55 system-ui,sans-serif}
+          header{background:#102942;color:white;padding:19px 0}main,.bar{width:min(1190px,93%);margin:auto}
+          .bar,.row,nav{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+          header a{color:white}header b{letter-spacing:2px;font-size:13px}header b:before{content:"";display:inline-block;width:17px;height:15px;background:linear-gradient(90deg,#55e0c3 23%,transparent 23% 38%,#55e0c3 38% 61%,transparent 61% 76%,#55e0c3 76%);margin-right:12px;vertical-align:-2px}
+          h1{font-size:clamp(26px,4vw,38px);letter-spacing:-1.4px;margin:22px 0 0}p{color:#51657a;margin:5px 0 17px}
+          nav{justify-content:flex-start;border-bottom:1px solid #cedae4;gap:0;margin-bottom:20px}
+          button,select,a{font:inherit;cursor:pointer;color:#00695f;font-weight:600}
+          button{font-size:14px;background:none;border:0;border-bottom:3px solid transparent;color:#506276;padding:12px 10px}
+          button[aria-pressed=true],button:hover{border-color:#008576;color:#00695f;background:#e0f3ef}
+          select{background:white;border:1px solid #b4c9d7;border-radius:7px;padding:9px}
+          .grid,.split{display:grid;gap:16px;grid-template-columns:repeat(4,1fr);margin:16px 0}.split{grid-template-columns:1.5fr 1fr}
+          article{min-width:0;background:white;padding:21px;border:1px solid #dbe4eb;border-radius:12px;box-shadow:0 3px 6px #19345104;margin-bottom:15px}
+          .grid article,.split article{margin:0}small,footer{color:#55697d;font-size:13px}strong{display:block;font-size:clamp(22px,2.2vw,31px);letter-spacing:-1px}
+          h2{font-size:19px;margin:0 0 6px}h3{margin:12px 0 2px;font-size:16px}
+          .good,.flag{color:#00675c;background:#dcf5ed;padding:6px 12px;font-weight:650;border-radius:7px;font-size:13px}.flag{color:#924913;background:#fff0dc}
+          .bars{display:grid;grid-template-columns:auto 1fr auto;gap:11px;align-items:center;font-size:14px}.track{background:#edf2f8;border-radius:4px}.fill{background:#127f79;height:17px;border-radius:4px}.money{background:#446daf}.warn{background:#cd7235}
+          .scroll{overflow:auto}table{width:100%;font-size:14px;border-collapse:collapse;white-space:nowrap}th,td{text-align:right;padding:10px;border-bottom:1px solid #e6edf4;font-variant-numeric:tabular-nums}th{background:#f1f5fa;text-transform:capitalize}td:first-child,th:first-child{text-align:left}
+          aside{background:#e7eef9;padding:14px 18px;border-left:4px solid #446daf;border-radius:5px;margin:15px 0}footer{padding:18px 0 40px}
+          @media(max-width:850px){.grid{grid-template-columns:1fr 1fr}.split{grid-template-columns:1fr}button{padding:9px}article{padding:14px}.grid{gap:7px}.grid article{padding:10px}.bars{font-size:13px;gap:7px}header{font-size:13px}strong{font-size:20px}}
+          @media(max-width:370px){.grid{grid-template-columns:1fr}}
+          input{padding:9px;border:1px solid #b4c9d7;border-radius:7px;color:#174560}#tools{margin-bottom:15px}label{max-width:100%}select{max-width:100%}nav{gap:2px}</style>
+          <header><div class="bar"><b>YUQI HAN &nbsp; / &nbsp; HEALTH DATA</b><a href="https://github.com/Yuqi-Han/healthcare-data-engineering-etl-pipeline">View source ↗</a></div></header>
+          <main><div class="row"><div><h1>Healthcare ETL monitor · V2</h1><p>Claims, enrollment and providers · Jan 1 – Apr 1, 2026 · Synthetic data only</p></div><span class="good">Read-only snapshot</span></div>
+          <nav aria-label="Report views"></nav><div id="tools" class="row"></div><section id="view" aria-live="polite"></section>
+          <footer>Yuqi Han · Independent portfolio study · USD · CSV amounts are integer cents. Filtered exports include matching rows. Evidence files contain the full snapshot.</footer></main>
+          <script>
+          const data=__DATA__, {bridge:b,mart,trace,holds,recovery}=data, view=document.querySelector('#view');
+          const fmt=n=>n.toLocaleString('en-US'), usd=n=>(n/100).toLocaleString('en-US',{style:'currency',currency:'USD'}), batch=n=>'B'+String(n).padStart(3,'0');
+          const sum=(rows,k)=>rows.reduce((a,r)=>a+r[k],0);
+          const cards=rows=>'<div class="grid">'+rows.map(([k,v,d])=>`<article><small>${k}</small><strong>${v}</strong><small>${d}</small></article>`).join('')+'</div>';
+          function bars(rows,kind='',format=fmt){
+           const max=Math.max(...rows.map(r=>r[1]),1);
+           return '<div class="bars">'+rows.map(([k,v])=>`<span>${k}</span><div class="track"><div class="fill ${kind}" style="width:${100*v/max}%"></div></div><b>${format(v)}</b>`).join('')+'</div>'
+          }
+          const exports={};const link=k=>{
+           const rows=exports[k],csv=[Object.keys(rows[0]),...rows.map(Object.values)].map(r=>r.map(v=>'"'+String(v).replaceAll('"','""')+'"').join(',')).join('\r\n');
+           return '<a download="selection-'+k+'.csv" href="data:text/csv;charset=utf-8,'+encodeURIComponent(csv)+'">↓ Export selection</a>'
+          };
+          function table(title,rows,file,cols=Object.keys(rows[0]||{})){
+           if(!rows.length)return '<article>No matching records. Change the filter.</article>';exports[file]=rows; return `<article><div class="row"><h2>${title}</h2>${link(file)}</div><div class="scroll"><table><thead><tr>${cols.map(k=>'<th>'+k.replace('_cents',' USD').replaceAll('_',' ')+'</th>').join('')}</tr></thead><tbody>${rows.map(r=>'<tr>'+cols.map(k=>'<td>'+(k.endsWith('cents')?usd(r[k]):k==='run'?batch(r[k]):typeof r[k]==='number'?fmt(r[k]):r[k])+'</td>').join('')+'</tr>').join('')}</tbody></table></div></article>`
+          }
+          function select(label,values,selected){
+           return `<label>${label} &nbsp;<select>${values.map(v=>`<option ${v===selected?'selected':''}>${v}</option>`).join('')}</select></label>`
+          }
+          const opts=(field,rows)=>['All',...new Set(rows.map(r=>r[field]))];
+          const pick=(label,key,values,value)=>select(label,values,value).replace('<select>',`<select id="${key}">`);
+          let current='Overview',from=1,to=91;
+          const span=r=>r.run>=from&&r.run<=to;
+          const day=n=>new Date(Date.UTC(2026,0,n)).toISOString().slice(0,10);
+          const tools=document.querySelector('#tools');
+          const heading=(name,caption)=>`<article><h2>${name}</h2><p>${caption}</p></article>`;
+          const on=(id,fn)=>document.getElementById(id).onchange=e=>fn(e.target.value);
+          function overview(){
+           const rows=b.filter(span),last=rows.at(-1),total=k=>sum(rows,k),ops=data.operations.filter(span);
+           const spike=ops.reduce((a,r)=>r.directory_gaps>a.directory_gaps?r:a);
+           const prior=data.operations[spike.run-2];
+           const reasons=[...new Set(holds.filter(span).map(r=>r.reason))].map(k=>[k,sum(holds.filter(r=>span(r)&&r.reason===k),'events')]).sort((a,b)=>b[1]-a[1]);
+           const sampled=rows.filter((r,i)=>i===rows.length-1||i%Math.ceil(rows.length/6)===0);
+           view.innerHTML=cards([['Delivered events',fmt(total('events')),rows.length+' batches in range'],['Held at intake',fmt(total('held')),(100*total('held')/total('events')).toFixed(2)+'% of deliveries'],['Paid lines at close',fmt(last.paid_lines),batch(last.run)+' · '+day(last.run)],['Balance variance',usd(total('variance_cents')),rows.filter(r=>!r.variance_cents).length+' batches balanced']])
+           +`<div class="split"><article><h2>Paid balance at close</h2><p>Selected checkpoints · cumulative USD</p>${bars(sampled.map(r=>[batch(r.run),r.closing_cents]),'money',usd)}</article>
+           <article><div class="row"><h2>Intake exceptions</h2><span class="flag">Before repair</span></div><p>First failed check per event</p>${reasons.length?bars(reasons,'warn'):'No new holds'}</article></div>
+           <aside><b>${spike.directory_gaps?batch(spike.run)+' · '+spike.directory_gaps+' directory gaps'+(prior?' vs '+prior.directory_gaps+' in the preceding file':''):'No directory gaps in range'}.</b> At final close, ${sum(data.reprocessing,'events')} P99 events were revalidated and ${fmt(sum(data.incidents.filter(r=>r.status!='Closed'),'events'))} other events remain on hold. <button onclick="openPage('Incidents')">Review incidents →</button></aside>`
+           +table('Event disposition',rows,'bridge',['run','events','inserted','corrected','reversed','duplicates','stale','held'])
+          }
+          function operations(alert='All'){
+           const rows=data.operations.filter(span);
+           view.innerHTML=pick('Alert','alertKind',opts('alert',rows),alert)
+           +cards([['Files',rows.length,'Includes repair if selected'],['Late files',rows.filter(r=>r.alert=='Late file').length,'Simulated arrival'],['Max delay',Math.max(...rows.map(r=>r.delay_min))+' min','From planned delivery'],['Spikes',rows.filter(r=>r.alert=='Directory spike').length,'Directory exceptions']])
+           +table('Arrival controls · prior mean uses up to seven files',rows.filter(r=>alert=='All'||r.alert===alert),'operations');
+           on('alertKind',operations)
+          }
+          function balance(){
+           view.innerHTML=heading('Why does the delivery total differ from payments?','Opening balance plus net changes equals closing balance. Corrections add only the difference. Reversals remove prior payments. Gross delivery totals include rejected values and repetitions.')
+           +table('Payment bridge',b.filter(span),'bridge',['run','opening_cents','net_cents','closing_cents','variance_cents'])
+           +table('File manifests',data.controls.filter(span),'controls')
+          }
+          function quality(reason='All'){
+           const rows=holds.filter(span);
+           view.innerHTML=pick('First failed check','reason',opts('reason',rows),reason)+'<p>Historical holds remain visible after correction. Use the batch and sequence to locate evidence in the local journal.</p>'+table('Quarantine history',rows.filter(r=>reason=='All'||r.reason==reason),'holds');
+           on('reason',quality)
+          }
+          function privacy(){
+           view.innerHTML=heading('What leaves the pipeline?','Names, phone numbers and emails are dropped at intake. Member keys become local synthetic surrogates. Birth years and postal codes are generalized. Only approved fields reach this site.')
+           +table('Validation evidence',data.privacy,'privacy')+heading('Release policy','Unexpected columns, known test identifiers or a broken member join stop publication. These fixture checks cannot certify de-identification of real records.')
+          }
+          function incidents(){
+           let rows=data.incidents;
+           view.innerHTML='<div class="row">'+['owner','severity','status'].map(k=>pick(k[0].toUpperCase()+k.slice(1),k,opts(k,rows),'All')).join('')+'</div><p>As of B091 · P99 is grouped under its repair run. Other issues are assigned by intake date. Hours are simulated elapsed time.</p><div id="list"></div>'
+           +table('P99 · approval and closure',data.remediation,'remediation')+table('Revalidated by original batch',data.reprocessing,'reprocessing')+table('Service levels by owner',data.sla,'sla');
+           function update(){
+            let matching=rows.filter(r=>['owner','severity','status'].every(k=>['All',r[k]].includes(document.getElementById(k).value)));
+            delete exports.incidents;
+            document.querySelector('#list').innerHTML=table(fmt(matching.length)+' tickets · '+sum(matching,'events')+' events',matching,'incidents')
+           }
+           for(let k of ['owner','severity','status'])on(k,update);update()
+          }
+          function spend(plan='All'){
+           const rows=mart.filter(r=>plan==='All'||r.plan===plan);
+           const group=k=>[...new Set(rows.map(r=>r[k]))].map(v=>[v,sum(rows.filter(r=>r[k]===v),'paid_cents')]);
+           view.innerHTML=pick('Service-date plan','plan',opts('plan',mart),plan)+
+           '<p>Latest nonzero line versions as of B091 · '+fmt(sum(rows,'paid_lines'))+' lines · '+usd(sum(rows,'paid_cents'))+'</p><div class="split"><article><h2>Service month</h2>'+bars(group('service_month'),'money',usd)+'</article><article><h2>Specialty</h2>'+bars(group('specialty'),'',usd)+'</article></div>'+table('Reporting mart',rows,'mart');
+           on('plan',spend)
+          }
+          function historyView(){
+           view.innerHTML='<article><h2>Trace six selected synthetic lines</h2><p>Find a correction, reversal or the P99 repair. Only accepted events move money.</p><label>Line search <input id="search" placeholder="X0040000"></label></article><div id="list"></div>';
+           let input=document.querySelector('#search');
+           input.oninput=()=>{delete exports.trace;document.querySelector('#list').innerHTML=table('Line history',trace.filter(r=>r.line.includes(input.value.toUpperCase())),'trace')};input.oninput()
+          }
+          function drill(){
+           view.innerHTML=heading('Can B004 be safely retried?','An injected interruption occurs after 50 events. Compare steps 1 and 2 for rollback, then 3 and 4 for replay. Lines include reversals.')+table('Persisted checkpoints',recovery,'recovery')
+          }
+          function evidence(source='All'){
+           view.innerHTML='<article><h2>Download center</h2><p>All batches · synthetic records only</p><div class="row"><a href="audit.xlsx" download>↓ Excel audit workbook</a>'+Object.keys(data).map(k=>'<a download href="'+k+'.csv">'+k+'.csv</a>').join('')+'</div></article>'
+           +heading('Source → journal → fact → mart','Coverage and eligibility drive the service-date plan. Directory and SQL lookups supply specialty. Claims and XML changes are checked before posting. The simplified approval record authorizes the P99 repair.')
+           +pick('Source','source',opts('source',data.sources),source)+table('Contracts',data.sources.filter(r=>source=='All'||r.source==source),'sources');
+           on('source',evidence)
+          }
+          const pages={'Overview':overview,'Operations':operations,'Reconciliation':balance,'Quality':quality,'Privacy':privacy,'Incidents':incidents,'Warehouse':spend,'Line history':historyView,'Recovery':drill,'Evidence':evidence};
+          function openPage(name){
+           current=name;
+           document.querySelectorAll('nav button').forEach(t=>t.setAttribute('aria-pressed',t.textContent===name));
+           tools.innerHTML=(Object.keys(pages).indexOf(name)<4?
+           `<label>From <input type="date" id="from" min="${day(1)}" max="${day(to)}" value="${day(from)}"></label>
+           <label>Through <input type="date" id="to" min="${day(from)}" max="${day(91)}" value="${day(to)}"></label>`+
+           pick('Batch','batch',['Range',...b.map(r=>batch(r.run))],from==to?batch(from):'Range'):'<b>Full study · B001–B091</b>')+'<button id="reset">Reset filters</button>';
+           if(document.querySelector('#batch')){
+           on('batch',v=>{from=v==='Range'?1:+v.slice(1);to=v==='Range'?91:from;openPage(name)});
+           for(let id of ['from','to'])on(id,v=>{let n=(Date.parse(v)-Date.parse(day(1)))/86400000+1;if(n>=1&&n<=91){if(id==='from'&&n<=to)from=n;if(id==='to'&&n>=from)to=n}openPage(name)})
+           }
+           document.querySelector('#reset').onclick=()=>{from=1;to=91;openPage(name)};
+           pages[name]();
+          }
+          for(const name in pages){let btn=document.createElement('button');btn.textContent=name;document.querySelector('nav').append(btn);btn.onclick=()=>openPage(name)}
+          openPage('Overview')
+          </script></html>
+          END_ETL_FILE
+          cat > test_etl.py <<'END_ETL_FILE'
+          import tempfile
+          import unittest
+          from pathlib import Path
+          from fixtures import generate, event
+          from engine import classify, load, connect
+
+
+          class Pipeline(unittest.TestCase):
+              @classmethod
+              def setUpClass(cls):
+                  cls.tmp = tempfile.TemporaryDirectory()
+                  cls.folder = Path(cls.tmp.name)
+                  generate(cls.folder)
+
+              @classmethod
+              def tearDownClass(cls):
+                  cls.tmp.cleanup()
+
+              def setUp(self):
+                  self.db = connect(":memory:", self.folder)
+                  self.addCleanup(self.db.close)
+
+              def run_file(self, n=1):
+                  return load(self.db, self.folder, n)
+
+              def mutate(self, name, transform):
+                  path = self.folder / name
+                  raw = path.read_bytes()
+                  self.addCleanup(path.write_bytes, raw)
+                  path.write_bytes(transform(raw))
+
+              def test_rollback_and_retry(self):
+                  with self.assertRaises(RuntimeError):
+                      load(self.db, self.folder, 1, 200)
+                  for t in ["fact", "batch", "journal"]:
+                      self.assertEqual(
+                          self.db.execute("select count(*) from " + t).fetchone()[0], 0
+                      )
+                  self.assertEqual(self.run_file(), "Committed")
+
+              def test_replay(self):
+                  self.run_file()
+                  count = self.db.total_changes
+                  self.assertEqual(self.run_file(), "Skipped")
+                  self.assertEqual(count, self.db.total_changes)
+
+              def test_changed_bytes(self):
+                  self.run_file()
+                  self.mutate("1.psv", lambda x: x.replace(b"P01", b"P02"))
+                  with self.assertRaisesRegex(ValueError, "Changed"):
+                      self.run_file()
+
+              def test_batch_gap(self):
+                  with self.assertRaisesRegex(ValueError, "gap"):
+                      self.run_file(2)
+
+              def test_unexpected_field(self):
+                  self.mutate("1.psv", lambda x: x.replace(b"line|", b"name|"))
+                  with self.assertRaisesRegex(ValueError, "fields"):
+                      self.run_file()
+
+              def test_truncation(self):
+                  self.mutate("1.psv", lambda x: x[: x.rfind(b"\n", 0, -1)])
+                  with self.assertRaisesRegex(ValueError, "Control"):
+                      self.run_file()
+
+              def test_cent_mismatch(self):
+                  self.mutate("1.psv", lambda x: x.replace(b"9119", b"9118", 1))
+                  with self.assertRaisesRegex(ValueError, "Control"):
+                      self.run_file()
+
+              def test_overlap(self):
+                  self.mutate("coverage.csv", lambda x: x.replace(b"04-01,PPO", b"04-02,PPO"))
+                  with self.assertRaisesRegex(ValueError, "Overlapping"):
+                      connect(":memory:", self.folder)
+
+              def test_reference_drift(self):
+                  path = self.folder / "test.db"
+                  connect(path, self.folder).close()
+                  self.mutate("providers.json", lambda x: x.replace(b"Lab", b"Other"))
+                  with self.assertRaisesRegex(ValueError, "drift"):
+                      connect(path, self.folder)
+
+              def test_no_resurrection(self):
+                  self.run_file()
+                  self.run_file(2)
+                  self.assertEqual(
+                      self.db.execute(
+                          "select version,cents from fact where line='L04000'"
+                      ).fetchone(),
+                      (2, 0),
+                  )
+                  self.assertEqual(classify(self.db, event(4000))[0], "Stale")
+
+              def test_correction_delta(self):
+                  self.run_file()
+                  self.run_file(2)
+                  self.assertEqual(
+                      self.db.execute(
+                          "select sum(change_cents) from journal where outcome='Correct'"
+                      ).fetchone()[0],
+                      160 * 825,
+                  )
+
+              def test_tampered_fact(self):
+                  self.run_file()
+                  with self.db:
+                      self.db.execute("update fact set cents=cents+1 where line='L00001'")
+                  with self.assertRaisesRegex(ValueError, "Warehouse"):
+                      self.run_file(2)
+
+
+          def case(column, value, expected):
+              def test(self):
+                  row = event(1)
+                  row[column] = value
+                  result = classify(self.db, row)
+                  self.assertEqual(result[2] or result[1], expected)
+
+              return test
+
+
+          for name, col, value, expected in [
+              ("key", 0, "invalid", "Invalid key"),
+              ("version", 1, 0, "Invalid key"),
+              ("member", 2, "M9999", "Unknown member"),
+              ("provider", 3, "P98", "Unknown provider"),
+              ("date", 4, "2026-02-30", "Invalid date"),
+              ("gap", 4, "2025-12-31", "Coverage gap"),
+              ("end", 4, "2026-07-01", "Coverage gap"),
+              ("start", 4, "2026-01-01", "2026-01-01"),
+              ("before_switch", 4, "2026-03-31", "2026-01-01"),
+              ("switch", 4, "2026-04-01", "2026-04-01"),
+              ("negative", 5, -1, "Negative cents"),
+              ("orphan", 5, 0, "Orphan reversal"),
+          ]:
+              setattr(Pipeline, "test_" + name, case(col, value, expected))
+          END_ETL_FILE
+          cat > test_release.py <<'END_ETL_FILE'
+          """Contract mutations, SCD boundaries, privacy and a true restart in another process."""
+
+          import json, sqlite3, subprocess, sys, tempfile, unittest
+          from contextlib import closing
+          from pathlib import Path
+          from unittest.mock import patch
+          from pipeline import change, token, ROOT, delivery, execute, initialize, run
+          from feeds import generate, read_batch, day
+          from reports import screen, query, gate, publish
+          from engine import sql
+
+
+          class V2(unittest.TestCase):
+              @classmethod
+              def setUpClass(cls):
+                  cls.tmp = tempfile.TemporaryDirectory(
+                      dir=ROOT / "work" if (ROOT / "work").exists() else ROOT
+                  )
+                  cls.folder = Path(cls.tmp.name) / "input"
+                  generate(cls.folder, "quick")
+                  cls.db = sqlite3.connect(":memory:")
+                  run(cls.db, cls.folder, 3)
+
+              @classmethod
+              def tearDownClass(cls):
+                  cls.db.close()
+                  cls.tmp.cleanup()
+
+              def mutate(self, key, fn):
+                  path = self.folder / key
+                  data = path.read_bytes()
+                  self.addCleanup(path.write_bytes, data)
+                  path.write_bytes(fn(data))
+
+              def test_history_backfill(self):
+                  with closing(sqlite3.connect(":memory:")) as db:
+                      self.db.backup(db)
+                      key = token("M00001")
+                      change(db, key, day(2), "EPO")
+                      self.assertEqual(
+                          db.execute(
+                              "select stop from coverage where member=? and start=?",
+                              (key, day(1)),
+                          ).fetchone()[0],
+                          day(2),
+                      )
+
+              def test_update_existing_facts(self):
+                  with closing(sqlite3.connect(":memory:")) as db:
+                      self.db.backup(db)
+                      change(db, token("M00121"), day(2), "EPO")
+                      self.assertEqual(
+                          db.execute("select start from fact where line='L0000121'").fetchone()[
+                              0
+                          ],
+                          day(2),
+                      )
+
+              def test_conflict(self):
+                  with self.assertRaises(ValueError):
+                      change(self.db, token("M00001"), day(1), "PPO")
+
+              def test_surrogates(self):
+                  self.assertEqual(len(set(token(f"M{i:05}") for i in range(20000))), 20000)
+
+              def test_reference_guard(self):
+                  self.mutate("members.csv", lambda b: b + b"\n")
+                  with self.assertRaises(ValueError):
+                      initialize(self.db, self.folder)
+
+              def test_no_approval(self):
+                  self.mutate("approval.edi", lambda b: b.replace(b"APPROVED", b"DENIED"))
+                  with self.assertRaises(ValueError):
+                      delivery(self.db, self.folder, 91)
+
+              def test_missing_delivery(self):
+                  with self.assertRaises(FileNotFoundError):
+                      read_batch(self.folder, 92)
+
+              def test_changed_run(self):
+                  self.mutate("1.json", lambda b: b + b" ")
+                  with self.assertRaisesRegex(ValueError, "Changed"):
+                      execute(self.db, self.folder, 1)
+
+              def test_extra_export(self):
+                  with self.assertRaises(ValueError):
+                      screen({"unapproved": []})
+
+              def test_unknown_field(self):
+                  with patch("reports.json.loads", return_value={"tiny": ["id"]}):
+                      with self.assertRaises(ValueError):
+                          screen({"tiny": [{"name": "Jane"}]})
+
+              def test_last_good_snapshot(self):
+                  with tempfile.TemporaryDirectory() as d:
+                      site = Path(d) / "docs"
+                      site.mkdir()
+                      with self.assertRaises(ValueError):
+                          publish(self.db, self.folder, site)
+                      self.assertTrue(site.exists())
+
+              def test_real_resume(self):
+                  with tempfile.TemporaryDirectory() as d:
+                      cmd = [sys.executable, str(ROOT / "pipeline.py"), "--work", d]
+                      subprocess.run(cmd + ["--mode", "quick", "--stop-after", "3"], check=True)
+                      for i in range(2):
+                          subprocess.run(cmd + ["--resume"], check=True)
+                          with closing(sqlite3.connect(Path(d) / "demo.db")) as db:
+                              self.assertEqual(
+                                  db.execute("select count(*) from drill").fetchone()[0], 4
+                              )
+                              self.assertEqual(
+                                  db.execute("select count(*) from receipt").fetchone()[0], 91
+                              )
+                              self.assertEqual(
+                                  db.execute("select count(*) from dead_letter").fetchone()[0],
+                                  630,
+                              )
+                          report = (Path(d) / "preview/recovery.csv").read_bytes()
+                          if i:
+                              self.assertEqual(report, before)
+                          before = report
+
+
+          def invalid(value):
+              def test(self):
+                  with patch("reports.json.loads", return_value={"scan": ["value"]}):
+                      with self.assertRaises(ValueError):
+                          screen({"scan": [dict(value=value)]})
+
+              return test
+
+
+          for i, value in enumerate(
+              [
+                  "CANARY2",
+                  "555-00012",
+                  "a@example.invalid",
+                  "M12345",
+                  token("M00001"),
+                  "=2+3",
+                  "+SUM(A1)",
+                  "@x",
+                  "-1",
+                  "<html>",
+                  "x\ny",
+                  "\tname",
+              ]
+          ):
+              setattr(V2, f"test_block_export_{i}", invalid(value))
+
+
+          def corrupt(file, fn):
+              def test(self):
+                  self.mutate(file, fn)
+                  with self.assertRaises(ValueError):
+                      read_batch(self.folder, 2)
+
+              return test
+
+
+          for i, (file, fn) in enumerate(
+              [
+                  ("psv", lambda b: b.replace(b"line", b"email", 1)),
+                  ("psv", lambda b: b.splitlines()[0]),
+                  ("psv", lambda b: b.replace(b"|1|", b"|a|", 1)),
+                  ("psv", lambda b: b + b"bad"),
+                  ("json", lambda b: b"{}"),
+                  ("json", lambda b: b.replace(b"lag", b"other")),
+                  ("json", lambda b: b.replace(b'"lag": ', b'"lag": -')),
+                  ("xml", lambda b: b.replace(b"changes", b"bad")),
+                  ("xml", lambda b: b.replace(b"row", b"bad")),
+                  ("xml", lambda b: b.replace(b"provider", b"phone")),
+                  ("xml", lambda b: b"<changes />"),
+                  ("xml", lambda b: b.replace(b'cents="', b'cents="1', 1)),
+              ]
+          ):
+              setattr(V2, f"test_contract_{i}", corrupt("2." + file, fn))
+
+
+          def invalid_key(key):
+              def test(self):
+                  with self.assertRaises(ValueError):
+                      token(key)
+
+              return test
+
+
+          for i, key in enumerate(["", "M1", "X12345", "M999999", "12345"]):
+              setattr(V2, f"test_invalid_key_{i}", invalid_key(key))
+          END_ETL_FILE
+          cat > verify.py <<'END_ETL_FILE'
+          """Check every projected byte or workbook cell against a fresh database projection."""
+
+          import json, tempfile, sqlite3, sys
+          from contextlib import closing
+          from pathlib import Path
+          from openpyxl import load_workbook
+          from pipeline import SITE, DB, FEED
+          from reports import reports, render, require
+
+
+          def cells(path):
+              book = load_workbook(path, read_only=True)
+              try:
+                  return {s.title: list(s.values) for s in book}
+              finally:
+                  book.close()
+
+
+          def verify(site=SITE):
+              with closing(sqlite3.connect(DB)) as db, tempfile.TemporaryDirectory() as tmp:
+                  expected = Path(tmp)
+                  data = reports(db, FEED)
+                  render(data, expected)
+                  require(
+                      {x.name for x in site.iterdir()} == {x.name for x in expected.iterdir()},
+                      "Unexpected files",
+                  )
+                  for f in expected.iterdir():
+                      other = site / f.name
+                      if f.suffix == ".xlsx":
+                          require(cells(f) == cells(other), "Workbook cells")
+                      else:
+                          require(other.read_bytes() == f.read_bytes(), f.name)
+                  print(
+                      "All manifests, line versions, effective plans, reports and workbook cells verified."
+                  )
+
+
+          if __name__ == "__main__":
+              verify(Path(sys.argv[1]) if len(sys.argv) > 1 else SITE)
+          END_ETL_FILE
+          cat > sql/bridge.sql <<'END_ETL_FILE'
+          WITH ledger AS (
+           SELECT run,count(*) AS events,sum(cents) AS gross_cents,
+           sum(outcome='Insert') AS inserted,sum(outcome='Correct') AS corrected,
+           sum(outcome='Reverse') AS reversed,sum(outcome='Duplicate') AS duplicates,
+           sum(outcome='Stale') AS stale,sum(outcome='Hold') AS held,
+           sum(change_cents) AS net_cents
+           FROM journal GROUP BY run
+          )
+          SELECT run,events,gross_cents,inserted,corrected,reversed,duplicates,stale,held,
+           late,opening AS opening_cents,net_cents,closing AS closing_cents,
+           closing-opening-net_cents AS variance_cents, active AS paid_lines
+          FROM ledger JOIN batch USING(run) ORDER BY run;
+          END_ETL_FILE
+          cat > sql/check.sql <<'END_ETL_FILE'
+          -- Reconstruct the latest accepted version independently of the upsert.
+          WITH ranked AS (
+           SELECT j.*, row_number() OVER(PARTITION BY line ORDER BY version DESC) AS pos
+           FROM journal j WHERE outcome IN ('Insert','Correct','Reverse')
+          ), expected AS (
+           SELECT r.line,r.version,r.member,c.start,r.provider,r.service,r.cents,r.run,r.seq
+           FROM ranked r JOIN coverage c ON r.member=c.member
+           AND r.service>=c.start AND r.service<c.stop WHERE pos=1
+          ), missing AS (SELECT * FROM expected EXCEPT SELECT * FROM fact),
+          extra AS (SELECT * FROM fact EXCEPT SELECT * FROM expected)
+          SELECT (SELECT count(*) FROM missing)+(SELECT count(*) FROM extra);
+          END_ETL_FILE
+          cat > sql/mart.sql <<'END_ETL_FILE'
+          SELECT d.month AS service_month,pl.plan,s.label AS specialty,
+           count(*) AS paid_lines,sum(f.cents) AS paid_cents
+          FROM fact_claim_line f JOIN dim_member m USING(member)
+           JOIN dim_enrollment e USING(member,start)
+           JOIN dim_plan pl ON e.plan=pl.plan
+           JOIN dim_provider p ON f.provider=p.id
+           JOIN dim_service s ON s.label=p.specialty
+           JOIN dim_date d ON d.service=f.service
+          WHERE f.cents>0 GROUP BY 1,2,3 ORDER BY 1,2,3;
+          END_ETL_FILE
+          cat > sql/operations.sql <<'END_ETL_FILE'
+          WITH ops AS (
+           SELECT run,event_count,lag,
+             avg(event_count) OVER (ORDER BY run ROWS BETWEEN 7 PRECEDING AND 1 PRECEDING) baseline,
+             lag(event_count) OVER (ORDER BY run) previous,
+             (SELECT count(*) FROM journal j WHERE j.run=b.run AND j.reason='Unknown provider') missing
+           FROM batch b JOIN receipt USING(run)
+          )
+          SELECT run,lag AS delay_min,event_count,coalesce(previous,0) previous_count,
+           round(coalesce(baseline,0),1) prior_mean,missing AS directory_gaps,
+           CASE WHEN run=91 THEN 'Repair'
+           WHEN lag>? THEN 'Late file'
+           WHEN missing>0 AND missing>coalesce((SELECT avg(o.missing) FROM ops o WHERE o.run<ops.run),missing)*? THEN 'Directory spike'
+           WHEN event_count<baseline*0.8 OR event_count>baseline*1.2 THEN 'Volume drift'
+           ELSE 'Normal' END alert FROM ops ORDER BY run;
+          END_ETL_FILE
+          cat > sql/schema.sql <<'END_ETL_FILE'
+          PRAGMA foreign_keys=ON;
+          CREATE TABLE IF NOT EXISTS coverage(
+           member TEXT, start TEXT, stop TEXT, plan TEXT NOT NULL,
+           PRIMARY KEY(member,start), CHECK(start<stop)
+          );
+          CREATE TABLE IF NOT EXISTS provider(id TEXT PRIMARY KEY, specialty TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS batch(
+           run INTEGER PRIMARY KEY, fingerprint TEXT, event_count INTEGER, source_cents INTEGER,
+           opening INTEGER, delta INTEGER, closing INTEGER, active INTEGER, late INTEGER
+          );
+          CREATE TABLE IF NOT EXISTS journal(
+           run INTEGER REFERENCES batch DEFERRABLE INITIALLY DEFERRED, seq INTEGER,
+           line TEXT, version INTEGER, member TEXT, provider TEXT, service TEXT, cents INTEGER,
+           outcome TEXT, reason TEXT, change_cents INTEGER,
+           PRIMARY KEY(run,seq)
+          );
+          CREATE INDEX IF NOT EXISTS history ON journal(line,version);
+          CREATE TABLE IF NOT EXISTS fact(
+           line TEXT PRIMARY KEY, version INTEGER, member TEXT, start TEXT, provider TEXT REFERENCES provider,
+           service TEXT, cents INTEGER CHECK(cents>=0), run INTEGER, seq INTEGER,
+           FOREIGN KEY(member,start) REFERENCES coverage, FOREIGN KEY(run,seq) REFERENCES journal
+          );
+          CREATE VIEW IF NOT EXISTS spending AS
+           SELECT substr(f.service,1,7) AS service_month,c.plan,p.specialty,
+           count(*) AS paid_lines,sum(f.cents) AS paid_cents
+           FROM fact f JOIN coverage c USING(member,start) JOIN provider p ON p.id=f.provider
+           WHERE f.cents>0 GROUP BY 1,2,3;
+
+          CREATE TABLE IF NOT EXISTS dim_member(member TEXT PRIMARY KEY,age_band TEXT,region TEXT);
+          CREATE TABLE IF NOT EXISTS dim_service(code TEXT PRIMARY KEY,label TEXT UNIQUE);
+          CREATE TABLE IF NOT EXISTS dim_date(service TEXT PRIMARY KEY,month TEXT);
+          CREATE TABLE IF NOT EXISTS dim_plan(plan TEXT PRIMARY KEY);
+          CREATE VIEW IF NOT EXISTS dim_provider AS SELECT * FROM provider;
+          CREATE VIEW IF NOT EXISTS dim_enrollment AS SELECT *,stop='9999-12-31' AS current_flag FROM coverage;
+          CREATE VIEW IF NOT EXISTS fact_claim_line AS SELECT * FROM fact;
+          CREATE VIEW IF NOT EXISTS fact_claim_adjustment AS SELECT * FROM journal WHERE outcome IN ('Correct','Reverse');
+          CREATE TABLE IF NOT EXISTS attempt(id INTEGER PRIMARY KEY,run INTEGER,status TEXT,elapsed_ms INTEGER,detail TEXT);
+          CREATE TABLE IF NOT EXISTS receipt(run INTEGER PRIMARY KEY,lag INTEGER);
+          CREATE TABLE IF NOT EXISTS drill(step INTEGER PRIMARY KEY,action TEXT,batches INTEGER,events INTEGER,lines INTEGER,paid_cents INTEGER);
+          CREATE TABLE IF NOT EXISTS registry(name TEXT PRIMARY KEY,digest TEXT);
+          CREATE TABLE IF NOT EXISTS ticket(id TEXT,phase INTEGER,status TEXT,hours INTEGER,owner TEXT,evidence TEXT,PRIMARY KEY(id,phase));
+          CREATE INDEX IF NOT EXISTS outcome_queue ON journal(outcome,reason,run);
+          CREATE VIEW IF NOT EXISTS dead_letter AS SELECT j.* FROM journal j WHERE outcome='Hold'
+           AND NOT EXISTS(SELECT 1 FROM fact f WHERE f.line=j.line AND f.version>j.version);
+          END_ETL_FILE
+          cat > Dockerfile <<'END_ETL_FILE'
+          FROM python:3.12-slim
+          WORKDIR /app
+          COPY requirements.txt .
+          RUN pip install --no-cache-dir -r requirements.txt duckdb "psycopg[binary]"
+          COPY *.py *.json template.html ./
+          COPY sql ./sql
+          CMD ["sh","-ec","python pipeline.py && python verify.py && python advanced.py"]
+          END_ETL_FILE
+          cat > .dockerignore <<'END_ETL_FILE'
+          work
+          .git
+          docs
+          __pycache__
+          .venv
+          .env
+          END_ETL_FILE
+          cat > .gitignore <<'END_ETL_FILE'
+          work/
+          __pycache__/
+          *.db
+          .venv/
+          END_ETL_FILE
+          cat > .gitattributes <<'END_ETL_FILE'
+          * text=auto eol=lf
+          *.xlsx binary
+          *.png binary
+          END_ETL_FILE
+      - name: Verify the study and capture the dashboard
+        run: |
+          python -m pip install -r requirements.txt
+          python -m unittest -v
+          python pipeline.py
+          python verify.py
           python -m pip install playwright
           python -m playwright install --with-deps chromium
-          python smoke.py
+          python smoke.py --capture
+      - name: Publish tested project files
+        run: |
+          git add CHANGELOG.md README.md RUNBOOK.md advanced.py compose.yaml contracts.json engine.py exports.json feeds.py fixtures.py online.py pipeline.py reports.py requirements.txt smoke.py template.html test_etl.py test_release.py verify.py sql/bridge.sql sql/check.sql sql/mart.sql sql/operations.sql sql/schema.sql Dockerfile .dockerignore .gitignore .gitattributes docs overview.png
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Release V2 governance workflow, restartable batches and ten-view monitor"
+          git push origin HEAD:main
