@@ -1,0 +1,767 @@
+name: Publish healthcare ETL
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/checks.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.event.before == '5671d22e792139911ae6a4c08a728a608d8db8be'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare reviewed ETL code and documentation
+        shell: bash
+        run: |
+          mkdir -p sql
+          cat > README.md <<'END_ETL_FILE'
+          # Healthcare Data Engineering & ETL Pipeline
+
+          [**Open the read-only monitor**](https://yuqi-han.github.io/healthcare-data-engineering-etl-pipeline/) · [Payment bridge](docs/bridge.csv) · [Recovery evidence](docs/recovery.csv) · [Operating guide](RUNBOOK.md) · [CI results](https://github.com/Yuqi-Han/healthcare-data-engineering-etl-pipeline/actions)
+
+          **Can a payer publish an accurate paid balance when files arrive twice, adjustments arrive late and one load fails halfway through?** This Python and SQLite case study follows six monthly deliveries from source controls to a reporting mart. All records are fictional. The results describe this simulation only.
+
+          ![Healthcare ETL monitor showing batch balances and exceptions](overview.png)
+
+          ## What the run showed
+
+          | Measure | Result | Interpretation |
+          |---|---:|---|
+          | Delivered events | 25,507 | One disposition for every source row |
+          | Applied versions | 25,000 | 24,000 inserts, 800 corrections and 200 reversals |
+          | Ignored events | 280 | 180 identical versions and 100 older versions |
+          | Held for review | 227 | Excluded from published payment totals |
+          | Current paid lines | 23,800 | Another 200 remain in the fact table at zero |
+          | Closing paid balance | $10,407,785.00 | All six opening-to-closing differences were zero |
+
+          **Decision.** Release the reconciled balance for accepted lines with an exception note. Keep the 227 held events out of payment reporting pending review. In B04, unknown providers rose from 8 to 40. Reconcile the directory snapshot with the sender before requesting replacements. The spike is deliberately seeded. It does not establish a cause.
+
+          **Try the dashboard.** Choose B04 on Overview. Compare the four snapshots under Recovery. In Line history, select L03999 to see why the second version adds only $8.25. Compare L04000, where an older record arrives after a reversal. Warehouse reports by service month and can change after later deliveries.
+
+          ## Architecture
+
+          ```mermaid
+          flowchart LR
+              A[Claims PSV and controls] --> B[Batch validation]
+              C[Coverage CSV] --> D[Effective dated lookup]
+              E[Provider JSON] --> D
+              B --> D
+              D --> F[Event journal]
+              F --> G[Review queue]
+              F --> H[Current fact]
+              H --> I[Service month mart]
+              I --> J[Static reports]
+              G --> J
+          ```
+
+          - [Generator](fixtures.py) creates a reproducible file drop. [Loader](engine.py) uses ordered commits, immutable file identities and a transaction per batch.
+          - [Schema](sql/schema.sql) keeps member coverage history and a current line fact. A separate [SQL reconstruction](sql/check.sql) compares winning versions to the fact in both directions.
+          - [Bridge](sql/bridge.sql) separates gross delivery controls from payment movement. [Verification](verify.py) compares every line to the fixture rules and every CSV to the database and dashboard.
+          - [Operating guide](RUNBOOK.md) covers ownership, release checks, lineage, SQL examples and limitations.
+
+          ## Reproduce locally
+
+          Use Python 3.12 with the standard library. Run from the repository root. On Windows, substitute `py -3.12` for `python` if needed.
+
+          ```bash
+          python -m unittest -v
+          python pipeline.py
+          python pipeline.py --resume
+          python verify.py
+          ```
+
+          Open **docs/index.html** in a browser. A full run rebuilds **work/demo.db** and regenerates the demonstration files. Resume checks the existing files and skips committed deliveries. The database and input files stay local. To run only the browser checks, install Playwright and Chromium as shown in [CI](.github/workflows/checks.yml), then run `python smoke.py`.
+
+          ## Scope
+
+          Independent portfolio project by Yuqi Han. This is a local batch implementation with a static reporting layer. It demonstrates data governance and validation decisions around a healthcare ETL workflow. No client systems, patient records, production credentials, live claims feeds or regulatory certifications are involved. Use only the supplied synthetic generator.
+          END_ETL_FILE
+          cat > RUNBOOK.md <<'END_ETL_FILE'
+          # Operations and data contracts
+
+          ## Daily review sequence for a monthly delivery
+
+          1. Check the ordered batch ID, header, row count and signed gross cents against the supplied manifest. Stop on missing batches, unexpected columns, malformed amounts or changed bytes under a committed ID. A file digest identifies a replay. The generator supplies both files, so these controls demonstrate transfer checks only.
+          2. Examine the journal. Each row receives the first applicable outcome. The sequence is one-based after the header. Use the run and sequence to find evidence locally. The public queue reports counts and one sample sequence per reason. Only five synthetic line histories appear in the public trace.
+          3. Compare the opening balance plus accepted net change to the closing balance. Check the independent SQL reconstruction, referential integrity, service-date plan oracle and reporting totals. Withhold the snapshot on any discrepancy.
+          4. Route held events to their owners. Record the batch, sequence, reason, owner, investigation and replacement reference in a separate ticket. Recheck the relevant key or amount. Use a new delivery for corrections. Never overwrite a committed file. This exercise stops at triage and does not connect to a ticketing service.
+          5. After a transaction failure, verify that counts and payment totals match the previous commit. Retry the same file. A second replay must leave counts and totals unchanged. See the [observed drill](docs/recovery.csv). Run the full build for a fresh demonstration, or use resume against an intact completed build. A real process crash that interrupts the demonstration itself may require rebuilding the scripted drill.
+
+          | First failing check | Suggested owner | Evidence for release |
+          |---|---|---|
+          | Unknown provider | Directory steward | Matching key in an approved directory snapshot |
+          | Unknown member or coverage gap | Enrollment operations | Valid coverage on the service date |
+          | Negative payment or orphan reversal | Claims operations | Valid replacement amount or linked original |
+          | Same version, different payload | Source engineering | Confirmed new version and audit reference |
+          | Invalid key or date | Feed owner | Corrected contract and successful validation |
+
+          ## Grain and field lineage
+
+          | Source | Destination | Rule |
+          |---|---|---|
+          | coverage.csv · member, start, stop, plan | coverage | Two nonoverlapping type 2 periods per fictional member. Start inclusive, stop exclusive. A changed snapshot requires rebuilding. |
+          | providers.json · id, specialty | provider | One specialty per synthetic directory key |
+          | N.psv · line, version, member, provider, service, cents | journal | One source event per run and sequence, including holds |
+          | N.json · count, cents | batch | Totals before any deduplication, including invalid amounts |
+          | journal · accepted rows | fact | Highest accepted version per line. Zero keeps a reversal marker. The first valid version wins a tie. |
+          | fact · member, start, provider, service, cents | spending | Join coverage by historical key and provider by ID. Sum positive cents by service month, plan and specialty. |
+          | journal + batch | bridge.csv | Count each outcome once. Late is a subset of applied events with service month before the batch month. |
+          | drill | recovery.csv | Four sampled states, including all fact lines and the paid balance |
+
+          ## Inspect the local database
+
+          Open work/demo.db in a SQLite client. The example below shows how a stale record is prevented from restoring payment.
+
+          ```sql
+          SELECT run, seq, line, version, cents, outcome, change_cents
+          FROM journal WHERE line='L04000' ORDER BY run, seq;
+
+          SELECT reason, count(*) AS held
+          FROM journal WHERE run=4 AND outcome='Hold'
+          GROUP BY reason ORDER BY held DESC;
+
+          SELECT service_month, plan, sum(paid_cents)/100.0 AS paid_usd
+          FROM spending GROUP BY service_month, plan ORDER BY 1,2;
+          ```
+
+          For BI exploration import [mart.csv](docs/mart.csv) as a separate aggregate table. Divide SUM(paid_cents) by 100. Filter on plan or specialty. Compare the grand total to the final closing balance. Never sum closing snapshots across runs or join aggregate files on month alone.
+
+          ## Publication and limitations
+
+          Pages serves main /docs. Only the static HTML and six CSVs belong there. The report has no write endpoint, user uploads, analytics trackers or external script dependencies. The public repository also contains code and a preview image. Review changes before merging because branch publication is independent of CI. For rollback, revert the offending commit and verify the last known snapshot and all six downloads.
+
+          This fixture uses one writer, small in-memory files, fixed 2026 monthly IDs and frozen dimensions. It skips older versions even if their payload differs. The reference files are pre-versioned, with no automatic detection of historical corrections. Real use would require authenticated feeds, source-specific contracts, access controls, protected storage, retention policies, orchestration, independent finance controls and operational approvals. Do not point this demonstration at real data.
+          END_ETL_FILE
+          cat > engine.py <<'END_ETL_FILE'
+          """One atomic SQLite transaction per ordered file. Money is integer cents."""
+          import csv
+          import hashlib
+          import json
+          import re
+          import sqlite3
+          from datetime import date
+          from pathlib import Path
+          from fixtures import FIELDS
+
+
+          def sql(name):
+              return (Path(__file__).parent/'sql'/f'{name}.sql').read_text(encoding='utf8')
+
+
+          def connect(path, folder):
+              db = sqlite3.connect(path)
+              db.executescript(sql('schema'))
+              with (folder/'coverage.csv').open(encoding='utf8') as stream:
+                  rows = list(csv.reader(stream))
+              providers = json.loads((folder/'providers.json').read_text(encoding='utf8'))
+              if rows.pop(0) != ['member','start','stop','plan'] or not rows or not providers:
+                  raise ValueError('Missing reference data or invalid header')
+              pairs = [(p['id'],p['specialty']) for p in providers]
+              with db:
+                  if db.execute('select count(*) from coverage').fetchone()[0]:
+                      if (sorted(map(tuple,rows)) != db.execute('select * from coverage order by 1,2').fetchall()
+                              or sorted(pairs) != db.execute('select * from provider order by 1').fetchall()):
+                          raise ValueError('Reference drift requires a separate rebuild')
+                  else:
+                      for _, start, stop, _ in rows:
+                          date.fromisoformat(start)
+                          date.fromisoformat(stop)
+                      db.executemany('insert into coverage values(?,?,?,?)', rows)
+                      db.executemany('insert into provider values(?,?)', pairs)
+                      if db.execute('''select 1 from coverage a join coverage b using(member)
+                                       where a.start<b.start and a.stop>b.start''').fetchone():
+                          raise ValueError('Overlapping coverage')
+              return db
+
+
+          def classify(db, row):
+              line, version, member, provider, service, cents = row
+              if not re.fullmatch('[LX][0-9]{5}',line) or version<1:
+                  return 'Hold','Invalid key',None,0
+              if cents<0:
+                  return 'Hold','Negative cents',None,0
+              try:
+                  if date.fromisoformat(service).isoformat()!=service:
+                      raise ValueError
+              except ValueError:
+                  return 'Hold','Invalid date',None,0
+              if not db.execute('select 1 from provider where id=?',(provider,)).fetchone():
+                  return 'Hold','Unknown provider',None,0
+              match = db.execute('''select start from coverage where member=? and start<=? and stop>?''',
+                                 (member,service,service)).fetchone()
+              if not match:
+                  known = db.execute('select 1 from coverage where member=?',(member,)).fetchone()
+                  return 'Hold','Coverage gap' if known else 'Unknown member',None,0
+              old = db.execute('select version,member,provider,service,cents from fact where line=?',
+                               (line,)).fetchone()
+              if old and version<old[0]:
+                  return 'Stale','Older version',None,0
+              if old and version==old[0]:
+                  if old==tuple(row[1:]):
+                      return 'Duplicate','Identical version',None,0
+                  return 'Hold','Conflicting version',None,0
+              if not old and not cents:
+                  return 'Hold','Orphan reversal',None,0
+              action = 'Insert' if not old else ('Correct' if cents else 'Reverse')
+              return action,'Accepted',match[0],cents-(old[-1] if old else 0)
+
+
+          def load(db, folder, run, fail_after=None):
+              raw = (folder/f'{run}.psv').read_bytes()
+              digest = hashlib.sha256(raw).hexdigest()
+              control = json.loads((folder/f'{run}.json').read_text(encoding='utf8'))
+              data = csv.reader(raw.decode('utf8').splitlines(), delimiter='|', strict=True)
+              if next(data,None)!=FIELDS:
+                  raise ValueError('Unexpected fields')
+              rows = [(k,int(v),m,p,d,int(c)) for k,v,m,p,d,c in data]
+              gross = sum(r[-1] for r in rows)
+              if not rows or control != dict(count=len(rows), cents=gross):
+                  raise ValueError('Control mismatch')
+              with db:
+                  db.execute('BEGIN IMMEDIATE')
+                  prior = db.execute('select fingerprint from batch where run=?',(run,)).fetchone()
+                  if prior:
+                      if prior[0]!=digest:
+                          raise ValueError('Changed file under same run ID')
+                      return 'Skipped'
+                  last, opening = db.execute('select run,closing from batch order by run desc limit 1').fetchone() or (0,0)
+                  if run!=last+1:
+                      raise ValueError('Batch gap')
+                  delta = late = 0
+                  for seq,row in enumerate(rows,1):
+                      action,reason,start,change = classify(db,row)
+                      db.execute('insert into journal values(?,?,?,?,?,?,?,?,?,?,?)',
+                                 (run,seq,*row,action,reason,change))
+                      if start:
+                          k,v,m,p,d,c = row
+                          db.execute('''insert into fact values(?,?,?,?,?,?,?,?,?)
+                            on conflict(line) do update set version=excluded.version,
+                            member=excluded.member,start=excluded.start,provider=excluded.provider,
+                            service=excluded.service,cents=excluded.cents,run=excluded.run,seq=excluded.seq
+                            where excluded.version>fact.version''',(k,v,m,start,p,d,c,run,seq))
+                          delta += change
+                          late += int(d[:7]<f'2026-{run:02}')
+                      if seq==fail_after:
+                          raise RuntimeError('Injected interruption')
+                  closing, active = db.execute('select coalesce(sum(cents),0),count(*) from fact where cents>0').fetchone()
+                  if opening+delta!=closing or db.execute(sql('check')).fetchone()[0]:
+                      raise ValueError('Warehouse mismatch')
+                  db.execute('insert into batch values(?,?,?,?,?,?,?,?,?)',
+                             (run,digest,len(rows),gross,opening,delta,closing,active,late))
+              return 'Committed'
+          END_ETL_FILE
+          cat > fixtures.py <<'END_ETL_FILE'
+          """Generate deterministic, fictional input files and upstream controls."""
+          import csv
+          import json
+          from datetime import date, timedelta
+
+          FIELDS = 'line version member provider service cents'.split()
+
+
+          def write(path, rows, delimiter=','):
+              with path.open('w', newline='', encoding='utf8') as stream:
+                  csv.writer(stream, delimiter=delimiter, lineterminator='\n').writerows(rows)
+
+
+          def event(i):
+              day = date(2026, 1 + (i-1)//4000, 1) + timedelta(days=i % 28)
+              return [f'L{i:05}', 1, f'M{i%3500:04}', f'P{i%61:02}', day.isoformat(),
+                      1200 + (i*7919 % 85000)]
+
+
+          def generate(folder):
+              folder.mkdir(parents=True, exist_ok=True)
+              plans = ['PPO', 'HMO', 'EPO']
+              coverage = [['member','start','stop','plan']]
+              for i in range(3500):
+                  for offset, (start, end) in enumerate([('2026-01-01','2026-04-01'),
+                                                         ('2026-04-01','2026-07-01')]):
+                      coverage.append([f'M{i:04}', start, end, plans[(i+offset)%3]])
+              write(folder/'coverage.csv', coverage)
+              providers = [dict(id=f'P{i:02}', specialty=['Primary care','Imaging','Therapy',
+                                                          'Lab','Surgery'][i%5]) for i in range(61)]
+              (folder/'providers.json').write_text(json.dumps(providers), encoding='utf8')
+              for run in range(1,7):
+                  base = (run-1)*4000
+                  rows = [event(base+i) for i in range(1,4001)]
+                  rows.extend(rows[:30])
+                  if base:
+                      for i in range(base-199,base+1):
+                          old = event(i)
+                          new = old.copy()
+                          new[1] = 2
+                          new[-1] = 0 if i%5 == 0 else old[-1]+825
+                          rows.append(new)
+                          if i%10 == 0:
+                              rows.append(old)
+                  for col, value, n in [(2,'M9999',9+run),(3,'P99',40 if run==4 else 8),
+                                        (4,'2025-11-15',5),(5,-10,4),(5,37,3)]:
+                      for j in range(n):
+                          row = event(base+j+1)
+                          if value != 37:
+                              row[0] = f'X{run}{len(rows)}'
+                          row[col] = value
+                          rows.append(row)
+                  write(folder/f'{run}.psv', [FIELDS]+rows, '|')
+                  (folder/f'{run}.json').write_text(json.dumps(
+                      dict(count=len(rows), cents=sum(r[-1] for r in rows))), encoding='utf8')
+          END_ETL_FILE
+          cat > pipeline.py <<'END_ETL_FILE'
+          """Build a fresh demonstration, or resume the persistent store with --resume."""
+          import json
+          import sys
+          from pathlib import Path
+          from engine import connect, load, sql
+          from fixtures import generate, write
+
+          ROOT = Path(__file__).resolve().parent
+          WORK = ROOT/'work'
+          FEED = WORK/'input'
+          SITE = ROOT/'docs'
+          DB = WORK/'demo.db'
+          REPORTS = {
+              'bridge':sql('bridge'),
+              'mart':'select * from spending order by 1,2,3',
+              'holds':"""select run,reason,count(*) as events,min(seq) as example_seq
+                         from journal where outcome='Hold' group by 1,2 order by 1,3 desc,2""",
+              'trace':"""select run,seq,line,version,service,cents,outcome,change_cents
+                         from journal where line in ('L04000','L03999','L00001','L12000','L12001')
+                         order by line,run,seq""",
+              'controls':"""select run,event_count,source_cents,fingerprint from batch order by run""",
+              'recovery':'select * from drill order by step'
+          }
+
+
+          def state(db):
+              return [db.execute('select count(*) from '+t).fetchone()[0] for t in
+                      ['batch','journal','fact']]+[db.execute('select sum(cents) from fact').fetchone()[0]]
+
+
+          def build(resume=False):
+              SITE.mkdir(exist_ok=True)
+              if not resume:
+                  generate(FEED)
+                  DB.unlink(missing_ok=True)
+              elif not DB.exists():
+                  raise ValueError('Run the full demo first')
+              db = connect(DB,FEED)
+              db.execute('''create table if not exists drill(step integer primary key, action text,
+                           batches integer, events integer, lines integer, paid_cents integer)''')
+
+              def record(i,action):
+                  with db:
+                      db.execute('insert into drill values(?,?,?,?,?,?)',(i,action,*state(db)))
+
+              for run in range(1,7):
+                  if run==4 and not resume:
+                      before = state(db)
+                      record(1,'Before B04')
+                      try:
+                          load(db,FEED,run,1750)
+                      except RuntimeError:
+                          if before!=state(db):
+                              raise ValueError('Rollback failed')
+                          record(2,'Rollback at event 1,750')
+                      else:
+                          raise ValueError('Expected interruption')
+                  print(run,load(db,FEED,run))
+                  if run==4 and not resume:
+                      record(3,'Retry B04')
+                      after = state(db)
+                      if load(db,FEED,run)!='Skipped' or state(db)!=after:
+                          raise ValueError('Replay changed state')
+                      record(4,'Replay B04')
+              data = {}
+              for name, query in REPORTS.items():
+                  result = db.execute(query)
+                  keys = [c[0] for c in result.description]
+                  rows = result.fetchall()
+                  write(SITE/(name+'.csv'),[keys]+rows)
+                  data[name] = [dict(zip(keys,r)) for r in rows]
+              db.close()
+              page = (ROOT/'template.html').read_text(encoding='utf8')
+              payload = json.dumps(data,separators=(',',':')).replace('<','\\u003c')
+              (SITE/'index.html').write_bytes(page.replace('__DATA__',payload).encode())
+
+
+          if __name__=='__main__':
+              build('--resume' in sys.argv)
+          END_ETL_FILE
+          cat > smoke.py <<'END_ETL_FILE'
+          """Browser checks only. Playwright is not a pipeline dependency."""
+          import os
+          import sys
+          from pathlib import Path
+          from playwright.sync_api import sync_playwright
+
+          with sync_playwright() as p:
+              browser=p.chromium.launch(executable_path=os.getenv('CHROME_BIN') or None)
+              page=browser.new_page(viewport={'width':1440,'height':1050})
+              errors=[]
+              page.on('pageerror',lambda e:errors.append(str(e)))
+              page.goto(Path('docs/index.html').resolve().as_uri())
+              view=page.locator('#view')
+              assert '25,507' in view.inner_text()
+              if '--capture' in sys.argv:
+                  page.screenshot(path='overview.png')
+              page.select_option('select','B04')
+              assert '4,315' in view.inner_text()
+              for width in [1440,390]:
+                  page.set_viewport_size({'width':width,'height':880})
+                  for i in range(7):
+                      page.locator('nav button').nth(i).click()
+                      assert view.locator('article').count()
+                      assert page.evaluate('document.body.scrollWidth<=innerWidth')
+                      if i==3:
+                          page.select_option('select','PPO')
+                          assert 'HMO' not in view.locator('tbody').inner_text()
+                      if i==4:
+                          page.select_option('select','L03999')
+                          assert '$8.25' in view.inner_text()
+              assert view.locator('a').count()==6
+              for link in view.locator('a').all():
+                  with page.expect_download() as info:
+                      link.click()
+                  result=info.value
+                  assert result.path().read_bytes()==(Path('docs')/result.suggested_filename).read_bytes()
+              assert not errors,errors
+              browser.close()
+          END_ETL_FILE
+          cat > template.html <<'END_ETL_FILE'
+          <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>Healthcare ETL · Yuqi Han</title>
+          <style>
+          *{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#152e48;font:15px/1.55 system-ui,sans-serif}
+          header{background:#102942;color:white;padding:19px 0}main,.bar{width:min(1190px,93%);margin:auto}
+          .bar,.row,nav{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+          header a{color:white}header b{letter-spacing:2px;font-size:13px}header b:before{content:"";display:inline-block;width:17px;height:15px;background:linear-gradient(90deg,#55e0c3 23%,transparent 23% 38%,#55e0c3 38% 61%,transparent 61% 76%,#55e0c3 76%);margin-right:12px;vertical-align:-2px}
+          h1{font-size:clamp(26px,4vw,38px);letter-spacing:-1.4px;margin:22px 0 0}p{color:#51657a;margin:5px 0 17px}
+          nav{justify-content:flex-start;border-bottom:1px solid #cedae4;gap:0;margin-bottom:20px}
+          button,select,a{font:inherit;cursor:pointer;color:#00695f;font-weight:600}
+          button{background:none;border:0;border-bottom:3px solid transparent;color:#506276;padding:12px 16px}
+          button[aria-pressed=true],button:hover{border-color:#008576;color:#00695f;background:#e0f3ef}
+          select{background:white;border:1px solid #b4c9d7;border-radius:7px;padding:9px}
+          .grid,.split{display:grid;gap:16px;grid-template-columns:repeat(4,1fr);margin:16px 0}.split{grid-template-columns:1.5fr 1fr}
+          article{min-width:0;background:white;padding:21px;border:1px solid #dbe4eb;border-radius:12px;box-shadow:0 3px 6px #19345104;margin-bottom:15px}
+          .grid article,.split article{margin:0}small,footer{color:#55697d;font-size:13px}strong{display:block;font-size:clamp(22px,2.2vw,31px);letter-spacing:-1px}
+          h2{font-size:19px;margin:0 0 6px}h3{margin:12px 0 2px;font-size:16px}
+          .good,.flag{color:#00675c;background:#dcf5ed;padding:6px 12px;font-weight:650;border-radius:7px;font-size:13px}.flag{color:#924913;background:#fff0dc}
+          .bars{display:grid;grid-template-columns:auto 1fr auto;gap:11px;align-items:center;font-size:14px}.track{background:#edf2f8;border-radius:4px}.fill{background:#127f79;height:17px;border-radius:4px}.money{background:#446daf}.warn{background:#cd7235}
+          .scroll{overflow:auto}table{width:100%;font-size:14px;border-collapse:collapse;white-space:nowrap}th,td{text-align:right;padding:10px;border-bottom:1px solid #e6edf4;font-variant-numeric:tabular-nums}th{background:#f1f5fa;text-transform:capitalize}td:first-child,th:first-child{text-align:left}
+          aside{background:#e7eef9;padding:14px 18px;border-left:4px solid #446daf;border-radius:5px;margin:15px 0}footer{padding:18px 0 40px}
+          @media(max-width:850px){.grid{grid-template-columns:1fr 1fr}.split{grid-template-columns:1fr}button{padding:9px}article{padding:14px}.grid{gap:7px}.grid article{padding:10px}.bars{font-size:13px;gap:7px}header{font-size:13px}strong{font-size:20px}}
+          @media(max-width:370px){.grid{grid-template-columns:1fr}}
+          </style>
+          <header><div class="bar"><b>YUQI HAN &nbsp; / &nbsp; HEALTH DATA</b><a href="https://github.com/Yuqi-Han/healthcare-data-engineering-etl-pipeline">View source ↗</a></div></header>
+          <main><div class="row"><div><h1>Healthcare ETL monitor</h1><p>Claims, enrollment and providers · January–June 2026 · Synthetic data only</p></div><span class="good">Read-only snapshot</span></div>
+          <nav aria-label="Report views"></nav><section id="view" aria-live="polite"></section>
+          <footer>Yuqi Han · Independent portfolio study · USD · CSV amounts are integer cents. Downloads include all rows in each report.</footer></main>
+          <script>
+          const data=__DATA__, {bridge:b,mart,trace,holds,recovery}=data, view=document.querySelector('#view');
+          const fmt=n=>n.toLocaleString('en-US'), usd=n=>(n/100).toLocaleString('en-US',{style:'currency',currency:'USD'}), batch=n=>'B0'+n;
+          const sum=(rows,k)=>rows.reduce((a,r)=>a+r[k],0);
+          const cards=rows=>'<div class="grid">'+rows.map(([k,v,d])=>`<article><small>${k}</small><strong>${v}</strong><small>${d}</small></article>`).join('')+'</div>';
+          function bars(rows,kind='',format=fmt){
+           const max=Math.max(...rows.map(r=>r[1]),1);
+           return '<div class="bars">'+rows.map(([k,v])=>`<span>${k}</span><div class="track"><div class="fill ${kind}" style="width:${100*v/max}%"></div></div><b>${format(v)}</b>`).join('')+'</div>'
+          }
+          const link=k=>`<a download href="${k}.csv">↓ ${k}.csv</a>`;
+          function table(title,rows,file,cols=Object.keys(rows[0])){
+           return `<article><div class="row"><h2>${title}</h2>${link(file)}</div><div class="scroll"><table><thead><tr>${cols.map(k=>'<th>'+k.replace('_cents',' USD').replaceAll('_',' ')+'</th>').join('')}</tr></thead><tbody>${rows.map(r=>'<tr>'+cols.map(k=>'<td>'+(k.endsWith('cents')?usd(r[k]):k==='run'?batch(r[k]):typeof r[k]==='number'?fmt(r[k]):r[k])+'</td>').join('')+'</tr>').join('')}</tbody></table></div></article>`
+          }
+          function select(label,values,selected){
+           return `<label>${label} &nbsp;<select>${values.map(v=>`<option ${v===selected?'selected':''}>${v}</option>`).join('')}</select></label>`
+          }
+          function overview(n='All batches'){
+           const rows=n==='All batches'?b:b.filter(r=>batch(r.run)===n), last=rows.at(-1), total=k=>sum(rows,k);
+           const groups=[...new Set(holds.map(r=>r.reason))].map(k=>[k,sum(holds.filter(r=>r.reason===k && rows.some(t=>t.run===r.run)),'events')]).sort((a,b)=>b[1]-a[1]);
+           view.innerHTML=`<div class="row">${select('Arrival', ['All batches',...b.map(r=>batch(r.run))],n)}<span class="good">${rows.filter(r=>r.variance_cents===0).length} / ${rows.length} batches balanced</span></div>`
+           +cards([['Source events',fmt(total('events')),'Includes redeliveries'],['Applied versions',fmt(total('inserted')+total('corrected')+total('reversed')),fmt(total('late'))+' from earlier months'],['On hold',fmt(total('held')),(100*total('held')/total('events')).toFixed(2)+'% of events'],['Paid lines at close',fmt(last.paid_lines),'Excludes reversals']])
+           +`<div class="split"><article><h2>Closing paid balance</h2><p>Accumulated payments after each committed load</p>${bars(rows.map(r=>[batch(r.run),r.closing_cents]),'money',usd)}</article>
+           <article><div class="row"><h2>Review queue</h2><span class="flag">Held events</span></div><p>First failed check per event</p>${bars(groups,'warn')}</article></div>
+           <aside>${rows.some(r=>r.run===4)?'<b>Investigate B04.</b> Unknown providers rose from 8 to 40. Check the provider directory before resubmitting those 40 events.':'<b>Next step.</b> Review '+groups[0][0].toLowerCase()+' events with the source owner before resubmission.'}</aside>`
+           +table('Event disposition',rows,'bridge',['run','events','inserted','corrected','reversed','duplicates','stale','held']);
+           view.querySelector('select').onchange=e=>overview(e.target.value)
+          }
+          function balance(){
+           view.innerHTML='<article><h2>Can we release the paid balance?</h2><p>Opening balance + accepted changes = closing balance. A correction adds only the difference. Reversals subtract prior payments. Held and ignored rows contribute zero.</p>'+bars(b.map(r=>[batch(r.run),r.net_cents]),'',usd)+'</article>'+table('Payment bridge',b,'bridge',['run','opening_cents','net_cents','closing_cents','variance_cents'])+'<aside>Gross file totals include repeated versions and rejected amounts. Use them only to check delivery.</aside>'+table('Input controls',data.controls,'controls')
+          }
+          function quality(){
+           view.innerHTML='<article><h2>Where should review begin?</h2><p>Match missing keys to the coverage or directory snapshot. Return negative amounts and conflicting versions to the claims owner. Use the batch and sequence to locate a sample in the local journal.</p>'+bars(b.map(r=>[batch(r.run),r.held]),'warn')+'</article>'+table('Exceptions by arrival batch',holds,'holds')
+          }
+          function spend(n='All plans'){
+           const rows=mart.filter(r=>n==='All plans'||r.plan===n);
+           const group=k=>[...new Set(rows.map(r=>r[k]))].map(v=>[v,sum(rows.filter(r=>r[k]===v),'paid_cents')]);
+           view.innerHTML=select('Service-date plan',['All plans','PPO','HMO','EPO'],n)+cards([['Paid lines',fmt(sum(rows,'paid_lines')),'Latest nonzero version'],['Paid USD',usd(sum(rows,'paid_cents')),'As of B06'],['Months','6','By service date'],['Specialties','5','Provider directory']])+'<div class="split"><article><h2>Service month</h2>'+bars(group('service_month'),'money',usd)+'</article><article><h2>Specialty</h2>'+bars(group('specialty'),'',usd)+'</article></div>'+table('Warehouse rollup',rows,'mart');
+           view.querySelector('select').onchange=e=>spend(e.target.value)
+          }
+          function history(n='L04000'){
+           view.innerHTML='<article><div class="row"><h2>Follow one synthetic claim line</h2>'+select('Example',[...new Set(trace.map(r=>r.line))],n)+'</div><p>Compare L04000 (reversal), L03999 (correction) and L00001 (duplicate and conflicting amount). The sequence is the file row after the header.</p></article>'+table('Version history',trace.filter(r=>r.line===n),'trace')+'<aside>Only accepted versions move money. An older event arriving after a reversal cannot restore the payment.</aside>'
+           view.querySelector('select').onchange=e=>history(e.target.value)
+          }
+          function drill(){
+           view.innerHTML='<article><h2>What happens if the fourth load stops?</h2><p>An exception interrupted B04 after 1,750 writes. Compare steps 1 and 2 to verify rollback, then steps 3 and 4 to verify replay. Lines include zero-balance reversal records.</p></article>'+table('Observed database state',recovery,'recovery')+'<aside>Retry the same file after rollback. Once committed, the same file is skipped. A changed file with the same batch ID stops the load.</aside>'
+          }
+          function lineage(){
+           view.innerHTML='<article><h2>From source to report</h2>'+[['Coverage CSV → coverage','The member and effective start identify a plan period. The service date must fall within that period, excluding the end date.'],['Provider JSON → provider','A directory key resolves the specialty. Missing providers enter review.'],['Claims PSV → journal','Check file count and gross cents. Preserve one disposition per batch and row.'],['Journal → fact','Keep the highest accepted version per line, including zero-value reversals.'],['Fact → spending','Sum positive balances by service month, plan and specialty. Exclude member keys from reports.']].map(([a,d])=>'<h3>'+a+'</h3><p>'+d+'</p>').join('')+'</article><article><h2>Download evidence</h2><div class="row">'+Object.keys(data).map(link).join('')+'</div></article>'
+          }
+          const pages={'Overview':overview,'Reconciliation':balance,'Exceptions':quality,'Warehouse':spend,'Line history':history,'Recovery':drill,'Lineage':lineage};
+          for(const [name,render] of Object.entries(pages)){
+           let btn=document.createElement('button');btn.textContent=name;document.querySelector('nav').append(btn);
+           btn.onclick=()=>{document.querySelectorAll('nav button').forEach(t=>t.setAttribute('aria-pressed',t===btn));render()}
+          }
+          document.querySelector('button').click()
+          </script></html>
+          END_ETL_FILE
+          cat > test_etl.py <<'END_ETL_FILE'
+          import tempfile
+          import unittest
+          from pathlib import Path
+          from fixtures import generate, event
+          from engine import classify, load, connect
+
+
+          class Pipeline(unittest.TestCase):
+              @classmethod
+              def setUpClass(cls):
+                  cls.tmp = tempfile.TemporaryDirectory()
+                  cls.folder = Path(cls.tmp.name)
+                  generate(cls.folder)
+
+              @classmethod
+              def tearDownClass(cls):
+                  cls.tmp.cleanup()
+
+              def setUp(self):
+                  self.db = connect(':memory:',self.folder)
+                  self.addCleanup(self.db.close)
+
+              def run_file(self,n=1):
+                  return load(self.db,self.folder,n)
+
+              def mutate(self,name,transform):
+                  path = self.folder/name
+                  raw = path.read_bytes()
+                  self.addCleanup(path.write_bytes,raw)
+                  path.write_bytes(transform(raw))
+
+              def test_rollback_and_retry(self):
+                  with self.assertRaises(RuntimeError):
+                      load(self.db,self.folder,1,200)
+                  for t in ['fact','batch','journal']:
+                      self.assertEqual(self.db.execute('select count(*) from '+t).fetchone()[0],0)
+                  self.assertEqual(self.run_file(),'Committed')
+
+              def test_replay(self):
+                  self.run_file()
+                  count = self.db.total_changes
+                  self.assertEqual(self.run_file(),'Skipped')
+                  self.assertEqual(count,self.db.total_changes)
+
+              def test_changed_bytes(self):
+                  self.run_file()
+                  self.mutate('1.psv',lambda x:x.replace(b'P01',b'P02'))
+                  with self.assertRaisesRegex(ValueError,'Changed'):
+                      self.run_file()
+
+              def test_batch_gap(self):
+                  with self.assertRaisesRegex(ValueError,'gap'):
+                      self.run_file(2)
+
+              def test_unexpected_field(self):
+                  self.mutate('1.psv',lambda x:x.replace(b'line|',b'name|'))
+                  with self.assertRaisesRegex(ValueError,'fields'):
+                      self.run_file()
+
+              def test_truncation(self):
+                  self.mutate('1.psv',lambda x:x[:x.rfind(b'\n',0,-1)])
+                  with self.assertRaisesRegex(ValueError,'Control'):
+                      self.run_file()
+
+              def test_cent_mismatch(self):
+                  self.mutate('1.psv',lambda x:x.replace(b'9119',b'9118',1))
+                  with self.assertRaisesRegex(ValueError,'Control'):
+                      self.run_file()
+
+              def test_overlap(self):
+                  self.mutate('coverage.csv',lambda x:x.replace(b'04-01,PPO',b'04-02,PPO'))
+                  with self.assertRaisesRegex(ValueError,'Overlapping'):
+                      connect(':memory:',self.folder)
+
+              def test_reference_drift(self):
+                  path = self.folder/'test.db'
+                  connect(path,self.folder).close()
+                  self.mutate('providers.json',lambda x:x.replace(b'Lab',b'Other'))
+                  with self.assertRaisesRegex(ValueError,'drift'):
+                      connect(path,self.folder)
+
+              def test_no_resurrection(self):
+                  self.run_file()
+                  self.run_file(2)
+                  self.assertEqual(self.db.execute("select version,cents from fact where line='L04000'").fetchone(),(2,0))
+                  self.assertEqual(classify(self.db,event(4000))[0],'Stale')
+
+              def test_correction_delta(self):
+                  self.run_file()
+                  self.run_file(2)
+                  self.assertEqual(self.db.execute("select sum(change_cents) from journal where outcome='Correct'").fetchone()[0],160*825)
+
+              def test_tampered_fact(self):
+                  self.run_file()
+                  with self.db:
+                      self.db.execute("update fact set cents=cents+1 where line='L00001'")
+                  with self.assertRaisesRegex(ValueError,'Warehouse'):
+                      self.run_file(2)
+
+
+          def case(column,value,expected):
+              def test(self):
+                  row = event(1)
+                  row[column] = value
+                  result = classify(self.db,row)
+                  self.assertEqual(result[2] or result[1],expected)
+              return test
+
+
+          for name,col,value,expected in [
+              ('key',0,'invalid','Invalid key'),('version',1,0,'Invalid key'),
+              ('member',2,'M9999','Unknown member'),('provider',3,'P98','Unknown provider'),
+              ('date',4,'2026-02-30','Invalid date'),('gap',4,'2025-12-31','Coverage gap'),
+              ('end',4,'2026-07-01','Coverage gap'),('start',4,'2026-01-01','2026-01-01'),
+              ('before_switch',4,'2026-03-31','2026-01-01'),('switch',4,'2026-04-01','2026-04-01'),
+              ('negative',5,-1,'Negative cents'),('orphan',5,0,'Orphan reversal')]:
+              setattr(Pipeline,'test_'+name,case(col,value,expected))
+          END_ETL_FILE
+          cat > verify.py <<'END_ETL_FILE'
+          """Cross-check the published evidence against raw controls and a fixture oracle."""
+          import csv
+          import json
+          import sqlite3
+          from pipeline import DB, SITE, REPORTS, FEED
+          from fixtures import event
+          from engine import sql
+
+          db = sqlite3.connect(DB)
+          assert db.execute('pragma integrity_check').fetchone()==('ok',)
+          assert not db.execute('pragma foreign_key_check').fetchall()
+          assert db.execute(sql('check')).fetchone()==(0,)
+          page = (SITE/'index.html').read_text(encoding='utf8')
+          payload = json.JSONDecoder().raw_decode(page.split('const data=',1)[1])[0]
+          for name, query in REPORTS.items():
+              with (SITE/(name+'.csv')).open(encoding='utf8') as f:
+                  records = list(csv.DictReader(f))
+              assert records and records==[{k:str(v) for k,v in row.items()} for row in payload[name]]
+              cursor = db.execute(query)
+              assert list(records[0])==[col[0] for col in cursor.description]
+              assert [list(row.values()) for row in payload[name]]==[list(row) for row in cursor]
+              assert not {'member','provider'} & records[0].keys()
+              assert all(not v.startswith(('=','+','@')) for r in records for v in r.values())
+          bridge = payload['bridge']
+          assert len(bridge)==6
+          for row in bridge:
+              run = row['run']
+              control = json.loads((FEED/f'{run}.json').read_text(encoding='utf8'))
+              assert (control['count'],control['cents'])==(row['events'],row['gross_cents'])
+              assert row['variance_cents']==0
+              assert row['events']==sum(row[k] for k in 'inserted corrected reversed duplicates stale held'.split())
+              assert row['held']==sum(r['events'] for r in payload['holds'] if r['run']==run)
+              assert row['opening_cents']==(bridge[run-2]['closing_cents'] if run>1 else 0)
+          # Direct expected values for every fixture key, independent of processing order.
+          facts = db.execute('select line,version,cents,plan from fact join coverage using(member,start) order by line').fetchall()
+          assert len(facts)==24000
+          for i,(key,v,paid,plan) in enumerate(facts,1):
+              revised = i<=20000 and (i-1)%4000>=3800
+              base = event(i)[-1]
+              assert key==f'L{i:05}' and v==1+revised
+              assert paid==(0 if revised and i%5==0 else base+825*revised)
+              assert plan==['PPO','HMO','EPO'][(i%3500+(i>12000))%3]
+          for metric,last in [('paid_cents','closing_cents'),('paid_lines','paid_lines')]:
+              assert sum(r[metric] for r in payload['mart'])==bridge[-1][last]
+          a,b,c,d = [list(row.values())[2:] for row in payload['recovery']]
+          assert a==b and c==d and a!=c
+          db.close()
+          print('Verified all 24,000 line versions, service-date plans, controls and six exports.')
+          END_ETL_FILE
+          cat > sql/bridge.sql <<'END_ETL_FILE'
+          WITH ledger AS (
+           SELECT run,count(*) AS events,sum(cents) AS gross_cents,
+           sum(outcome='Insert') AS inserted,sum(outcome='Correct') AS corrected,
+           sum(outcome='Reverse') AS reversed,sum(outcome='Duplicate') AS duplicates,
+           sum(outcome='Stale') AS stale,sum(outcome='Hold') AS held,
+           sum(change_cents) AS net_cents
+           FROM journal GROUP BY run
+          )
+          SELECT run,events,gross_cents,inserted,corrected,reversed,duplicates,stale,held,
+           late,opening AS opening_cents,net_cents,closing AS closing_cents,
+           closing-opening-net_cents AS variance_cents, active AS paid_lines
+          FROM ledger JOIN batch USING(run) ORDER BY run;
+          END_ETL_FILE
+          cat > sql/check.sql <<'END_ETL_FILE'
+          -- Reconstruct the latest accepted version independently of the upsert.
+          WITH ranked AS (
+           SELECT j.*, row_number() OVER(PARTITION BY line ORDER BY version DESC) AS pos
+           FROM journal j WHERE outcome IN ('Insert','Correct','Reverse')
+          ), expected AS (
+           SELECT r.line,r.version,r.member,c.start,r.provider,r.service,r.cents,r.run,r.seq
+           FROM ranked r JOIN coverage c ON r.member=c.member
+           AND r.service>=c.start AND r.service<c.stop WHERE pos=1
+          ), missing AS (SELECT * FROM expected EXCEPT SELECT * FROM fact),
+          extra AS (SELECT * FROM fact EXCEPT SELECT * FROM expected)
+          SELECT (SELECT count(*) FROM missing)+(SELECT count(*) FROM extra);
+          END_ETL_FILE
+          cat > sql/schema.sql <<'END_ETL_FILE'
+          PRAGMA foreign_keys=ON;
+          CREATE TABLE IF NOT EXISTS coverage(
+           member TEXT, start TEXT, stop TEXT, plan TEXT NOT NULL,
+           PRIMARY KEY(member,start), CHECK(start<stop)
+          );
+          CREATE TABLE IF NOT EXISTS provider(id TEXT PRIMARY KEY, specialty TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS batch(
+           run INTEGER PRIMARY KEY, fingerprint TEXT, event_count INTEGER, source_cents INTEGER,
+           opening INTEGER, delta INTEGER, closing INTEGER, active INTEGER, late INTEGER
+          );
+          CREATE TABLE IF NOT EXISTS journal(
+           run INTEGER REFERENCES batch DEFERRABLE INITIALLY DEFERRED, seq INTEGER,
+           line TEXT, version INTEGER, member TEXT, provider TEXT, service TEXT, cents INTEGER,
+           outcome TEXT, reason TEXT, change_cents INTEGER,
+           PRIMARY KEY(run,seq)
+          );
+          CREATE INDEX IF NOT EXISTS history ON journal(line,version);
+          CREATE TABLE IF NOT EXISTS fact(
+           line TEXT PRIMARY KEY, version INTEGER, member TEXT, start TEXT, provider TEXT REFERENCES provider,
+           service TEXT, cents INTEGER CHECK(cents>=0), run INTEGER, seq INTEGER,
+           FOREIGN KEY(member,start) REFERENCES coverage, FOREIGN KEY(run,seq) REFERENCES journal
+          );
+          CREATE VIEW IF NOT EXISTS spending AS
+           SELECT substr(f.service,1,7) AS service_month,c.plan,p.specialty,
+           count(*) AS paid_lines,sum(f.cents) AS paid_cents
+           FROM fact f JOIN coverage c USING(member,start) JOIN provider p ON p.id=f.provider
+           WHERE f.cents>0 GROUP BY 1,2,3;
+          END_ETL_FILE
+          cat > .gitignore <<'END_ETL_FILE'
+          work/
+          __pycache__/
+          *.db
+          .venv/
+          END_ETL_FILE
+          cat > .gitattributes <<'END_ETL_FILE'
+          * text=auto eol=lf
+          END_ETL_FILE
+      - name: Verify the study and capture the dashboard
+        run: |
+          python -m unittest -v
+          python pipeline.py
+          python verify.py
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+          python smoke.py --capture
+      - name: Publish tested project files
+        run: |
+          git add README.md RUNBOOK.md engine.py fixtures.py pipeline.py smoke.py template.html test_etl.py verify.py sql/bridge.sql sql/check.sql sql/schema.sql .gitignore .gitattributes docs overview.png
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Publish incremental healthcare ETL, recovery drill and read-only monitor"
+          git push origin HEAD:main
