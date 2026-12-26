@@ -1,11 +1,26 @@
 # Healthcare Data Engineering & ETL Pipeline
+
+[Yuqi Han](https://github.com/Yuqi-Han) · **05 / Data engineering** · Synthetic study · [Read-only demo](https://yuqi-han.github.io/healthcare-data-engineering-etl-pipeline/)
+
 ### V2 · Privacy controls, incident resolution and recovery
 
 [**Open the read-only monitor**](https://yuqi-han.github.io/healthcare-data-engineering-etl-pipeline/) · [Excel evidence](docs/audit.xlsx) · [Operating guide](RUNBOOK.md) · [Release checks](https://github.com/Yuqi-Han/healthcare-data-engineering-etl-pipeline/actions/workflows/checks.yml)
 
 **Can a balanced payment file still have unresolved quality issues?** Yes. This synthetic payer simulation reconciled **$47,155,442.75** across 107,902 paid lines while **630 events** remained on hold. Release the accepted-line balance with that scope clearly labeled. Keep unresolved events out of the reporting mart.
 
+## Dashboard walkthrough
+
+Compare **Incidents**, **Recovery** and **Reconciliation**. A balanced ledger can still leave unresolved events in quarantine.
+
+[![Claims ETL walkthrough, with numbered steps and captions](https://raw.githubusercontent.com/Yuqi-Han/Yuqi-Han/main/assets/p5.gif)](https://yuqi-han.github.io/healthcare-data-engineering-etl-pipeline/)
+
+<details>
+<summary>Static preview</summary>
+
 ![Healthcare ETL monitor with cumulative balances, review queue and batch controls](overview.png)
+
+</details>
+
 
 ## Three investigations to try
 
@@ -63,3 +78,9 @@ flowchart TD
 | How are releases checked? | [Test workflow](.github/workflows/checks.yml), [verification](verify.py), [online comparison](online.py) |
 
 **Scope.** Independent portfolio study by Yuqi Han. All inputs, incidents, approvals and service levels are simulated. No employer systems, patient records, live financial transactions or certifications are involved. [What changed in V2](CHANGELOG.md)
+
+---
+
+**Related studies** · [Lakehouse](https://github.com/Yuqi-Han/healthcare-cloud-data-platform) · [Quality & masking](https://github.com/Yuqi-Han/healthcare-data-quality-framework) · [Data catalog](https://github.com/Yuqi-Han/healthcare-data-governance-catalog)
+
+[Back to Yuqi Han’s portfolio](https://github.com/Yuqi-Han)
